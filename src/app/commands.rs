@@ -113,6 +113,7 @@ pub enum Cmd {
     SplitView,
     Syntax,
     ShowWhitespace,
+    ShowBreaks,
     DarkTheme,
     /// Follow the system's dark or light mode.
     SystemTheme,
@@ -135,6 +136,7 @@ pub enum Cmd {
     Fullscreen,
     Zen,
     LineNumbers,
+    ColumnRuler,
     TimeAllTabs,
     JsonCrumb,
     /// The open folder's tree on the left.
@@ -185,7 +187,7 @@ const CTRL_ALT: Modifiers = Modifiers {
 };
 
 impl Cmd {
-    pub const ALL: [Cmd; 130] = [
+    pub const ALL: [Cmd; 132] = [
         Cmd::New,
         Cmd::Open,
         Cmd::OpenFolder,
@@ -282,12 +284,14 @@ impl Cmd {
         Cmd::SplitView,
         Cmd::Syntax,
         Cmd::ShowWhitespace,
+        Cmd::ShowBreaks,
         Cmd::DarkTheme,
         Cmd::SystemTheme,
         Cmd::ColourBlind,
         Cmd::Fullscreen,
         Cmd::Zen,
         Cmd::LineNumbers,
+        Cmd::ColumnRuler,
         Cmd::TimeAllTabs,
         Cmd::JsonCrumb,
         Cmd::Sidebar,
@@ -464,7 +468,8 @@ impl Cmd {
             Cmd::Follow => "Follow (tail) file changes",
             Cmd::SplitView => "Split view",
             Cmd::Syntax => "Syntax highlighting",
-            Cmd::ShowWhitespace => "Show whitespace and line breaks",
+            Cmd::ShowWhitespace => "Show spaces and tabs",
+            Cmd::ShowBreaks => "Show line breaks and end of file",
             Cmd::DarkTheme => "Dark theme",
             Cmd::SystemTheme => "Same as the system",
             Cmd::Highlights => "Highlights…",
@@ -472,6 +477,7 @@ impl Cmd {
             Cmd::Fullscreen => "Full screen",
             Cmd::Zen => "Zen mode",
             Cmd::LineNumbers => "Line numbers",
+            Cmd::ColumnRuler => "Column ruler",
             Cmd::ZoomIn => "Zoom in",
             Cmd::ZoomOut => "Zoom out",
             Cmd::ZoomReset => "Reset zoom",
@@ -1039,6 +1045,10 @@ impl BigTextApp {
                 *on = !*on;
                 self.persist_state();
             }
+            Cmd::ShowBreaks => {
+                self.settings.show_breaks = !self.settings.show_breaks;
+                self.persist_state();
+            }
             Cmd::DarkTheme => {
                 self.settings.theme = self.settings.theme.flipped();
                 self.settings.theme_system = false;
@@ -1075,6 +1085,10 @@ impl BigTextApp {
             }
             Cmd::LineNumbers => {
                 self.settings.show_gutter = !self.settings.show_gutter;
+                self.persist_state();
+            }
+            Cmd::ColumnRuler => {
+                self.settings.column_ruler = !self.settings.column_ruler;
                 self.persist_state();
             }
             Cmd::ColourBlind => {
@@ -1144,6 +1158,7 @@ impl BigTextApp {
                     self.settings.show_ws
                 }
             }
+            Cmd::ShowBreaks => self.settings.show_breaks,
             Cmd::DarkTheme => self.settings.theme.is_dark(),
             Cmd::SystemTheme => self.settings.theme_system,
             Cmd::Theme(t) => !self.settings.theme_system && self.settings.theme == t,
@@ -1154,6 +1169,7 @@ impl BigTextApp {
             Cmd::JsonCrumb => self.settings.json_crumb,
             Cmd::Sidebar => self.folder.visible && self.folder.root.is_some(),
             Cmd::LineNumbers => self.settings.show_gutter,
+            Cmd::ColumnRuler => self.settings.column_ruler,
             Cmd::Scale(s) => self.settings.scale == s,
             Cmd::PerfOverlay => self.settings.show_perf,
             Cmd::LevelBar => self.settings.level_bar,
@@ -1237,12 +1253,14 @@ impl BigTextApp {
                 | Cmd::CompareSideBySide
                 | Cmd::Syntax
                 | Cmd::ShowWhitespace
+                | Cmd::ShowBreaks
                 | Cmd::DarkTheme
                 | Cmd::SystemTheme
                 | Cmd::ColourBlind
                 | Cmd::Fullscreen
                 | Cmd::Zen
                 | Cmd::LineNumbers
+                | Cmd::ColumnRuler
                 | Cmd::JsonCrumb
                 | Cmd::Sidebar
                 | Cmd::Theme(_)
@@ -1527,7 +1545,7 @@ impl BigTextApp {
                     }
                 });
                 ui.separator();
-                for c in [Cmd::Syntax, Cmd::ShowWhitespace, Cmd::JsonCrumb] {
+                for c in [Cmd::Syntax, Cmd::ShowWhitespace, Cmd::ShowBreaks, Cmd::JsonCrumb] {
                     run = run.or(self.item(ui, c));
                 }
                 let mut lang_changed = false;
@@ -1588,7 +1606,7 @@ impl BigTextApp {
                 self.language_menu(ui);
                 run = run.or(self.item(ui, Cmd::Font));
                 ui.separator();
-                for c in [Cmd::Fullscreen, Cmd::Zen, Cmd::LineNumbers] {
+                for c in [Cmd::Fullscreen, Cmd::Zen, Cmd::LineNumbers, Cmd::ColumnRuler] {
                     run = run.or(self.item(ui, c));
                 }
                 for c in [Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset, Cmd::PerfOverlay] {

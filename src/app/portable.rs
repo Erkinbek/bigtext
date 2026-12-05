@@ -43,11 +43,13 @@ fn shareable(p: &Persisted) -> Persisted {
         saved: p.saved.clone(),
         show_ws: p.show_ws,
         show_ws_code: p.show_ws_code,
+        show_breaks: p.show_breaks,
         code_theme: p.code_theme,
         status: p.status,
         gutter: p.gutter,
         wrap_column: p.wrap_column,
         ruler: p.ruler,
+        column_ruler: p.column_ruler,
         json_crumb: p.json_crumb,
         ..Default::default()
     }
@@ -92,6 +94,9 @@ impl BigTextApp {
         if let Some(v) = p.show_ws_code {
             s.show_ws_code = v;
         }
+        if let Some(v) = p.show_breaks {
+            s.show_breaks = v;
+        }
         if let Some(v) = p.status {
             s.status = v;
         }
@@ -103,6 +108,9 @@ impl BigTextApp {
         }
         if let Some(v) = p.ruler {
             s.ruler = v;
+        }
+        if let Some(v) = p.column_ruler {
+            s.column_ruler = v;
         }
         if let Some(v) = p.json_crumb {
             s.json_crumb = v;

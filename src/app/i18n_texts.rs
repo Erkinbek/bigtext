@@ -512,7 +512,8 @@ pub static TEXTS: &[[&str; 3]] = &[
     // Matching brackets.
     ["Go to matching bracket", "Перейти к парной скобке", "Juft qavsga o'tish"],
     ["No matching bracket", "Нет парной скобки", "Juft qavs topilmadi"],
-    ["Show whitespace and line breaks", "Показывать пробелы и переводы строк", "Bo'shliqlar va satr oxirlarini ko'rsatish"],
+    ["Show spaces and tabs", "Показывать пробелы и табуляцию", "Bo'shliqlar va tablarni ko'rsatish"],
+    ["Show line breaks and end of file", "Показывать переводы строк и конец файла", "Qator uzilishlari va fayl oxirini ko'rsatish"],
     // JSON structure and JSON Lines.
     ["JSON structure", "Структура JSON", "JSON tuzilmasi"],
     ["Open JSON Lines as table", "Открыть JSON Lines как таблицу", "JSON Lines ni jadval sifatida ochish"],
@@ -1188,6 +1189,7 @@ pub static TEXTS: &[[&str; 3]] = &[
     ["No lines between these times.", "Между этими временами нет строк.", "Bu vaqtlar orasida satr yo'q."],
     ["The document has no timestamps to go by.", "В документе нет отметок времени.", "Hujjatda vaqt belgilari yo'q."],
     ["Line numbers", "Номера строк", "Satr raqamlari"],
+    ["Column ruler", "Линейка", "Ustunlar chizg'ichi"],
     ["Between times", "Между временами", "Vaqtlar orasida"],
     ["To (inclusive)", "По (включительно)", "Gacha (shu bilan)"],
     ["The log's lines in time order are found by binary search; an empty field means its start or end.", "Строки лога, упорядоченные по времени, находятся двоичным поиском; пустое поле — начало или конец.", "Vaqt bo'yicha tartiblangan log satrlari ikkilik qidiruv bilan topiladi; bo'sh maydon — boshi yoki oxiri."],

@@ -81,6 +81,8 @@ pub struct Persisted {
     pub saved: Vec<super::saved_searches::SavedSearch>,
     pub show_ws: Option<bool>,
     pub show_ws_code: Option<bool>,
+    /// View → Show line breaks and end of file.
+    pub show_breaks: Option<bool>,
     pub code_theme: Option<super::theme::CodeTheme>,
     /// Paths of pinned tabs.
     pub pinned: Vec<PathBuf>,
@@ -98,6 +100,8 @@ pub struct Persisted {
     pub wrap_column: Option<Option<u16>>,
     /// View → Ruler at column (`Some(None)`: off).
     pub ruler: Option<Option<u16>>,
+    /// View → Column ruler.
+    pub column_ruler: Option<bool>,
     /// The JSON path at the caret in the status bar.
     pub json_crumb: Option<bool>,
     /// File → Open container or service log…: the server and the choices.
@@ -429,6 +433,7 @@ pub(super) fn parse(text: &str) -> Persisted {
             "level_bar" => p.level_bar = Some(v == "1"),
             "show_ws" => p.show_ws = Some(v == "1"),
             "show_ws_code" => p.show_ws_code = Some(v == "1"),
+            "show_breaks" => p.show_breaks = Some(v == "1"),
             "code_theme" => p.code_theme = super::theme::CodeTheme::from_id(v),
             "id_keys" => {
                 p.id_keys = Some(
@@ -473,6 +478,7 @@ pub(super) fn parse(text: &str) -> Persisted {
                     .map(|c| (c > 0).then_some(c.max(super::WRAP_MIN)))
             }
             "ruler" => p.ruler = v.parse::<u16>().ok().map(|c| (c > 0).then_some(c)),
+            "column_ruler" => p.column_ruler = Some(v == "1"),
             "json_crumb" => p.json_crumb = Some(v == "1"),
             "log_sources" => p.log_sources = Some(v.to_string()),
             "alert_options" => p.alert_options = Some(v.to_string()),
@@ -538,6 +544,9 @@ pub(super) fn serialize(p: &Persisted) -> String {
     if let Some(d) = p.show_ws_code {
         s.push_str(&format!("show_ws_code={}\n", b(d)));
     }
+    if let Some(d) = p.show_breaks {
+        s.push_str(&format!("show_breaks={}\n", b(d)));
+    }
     if let Some(d) = p.level_bar {
         s.push_str(&format!("level_bar={}\n", b(d)));
     }
@@ -552,6 +561,9 @@ pub(super) fn serialize(p: &Persisted) -> String {
     }
     if let Some(c) = p.ruler {
         s.push_str(&format!("ruler={}\n", c.unwrap_or(0)));
+    }
+    if let Some(c) = p.column_ruler {
+        s.push_str(&format!("column_ruler={}\n", b(c)));
     }
     if let Some(j) = p.json_crumb {
         s.push_str(&format!("json_crumb={}\n", b(j)));
@@ -1008,6 +1020,7 @@ pub(super) fn show_side_by_side(
             pane: 0,
             show_ws: env.show_ws,
             show_gutter: env.show_gutter,
+            column_ruler: env.column_ruler,
             wrap_column: env.wrap_column,
             ruler: env.ruler,
             diff: Some(DiffOverlay {
@@ -1044,6 +1057,7 @@ pub(super) fn show_side_by_side(
             pane: 1,
             show_ws: env.show_ws,
             show_gutter: env.show_gutter,
+            column_ruler: env.column_ruler,
             wrap_column: env.wrap_column,
             ruler: env.ruler,
             diff: Some(DiffOverlay {
@@ -1146,6 +1160,7 @@ impl BigTextApp {
             gutter: Some(self.settings.show_gutter),
             wrap_column: Some(self.settings.wrap_column),
             ruler: Some(self.settings.ruler),
+            column_ruler: Some(self.settings.column_ruler),
             json_crumb: Some(self.settings.json_crumb),
             log_sources: Some(self.log_sources.to_line()),
             alert_options: Some(self.alerts.options_line()),
@@ -1174,6 +1189,7 @@ impl BigTextApp {
             ai: self.ai.cfg.to_lines(),
             show_ws: Some(self.settings.show_ws),
             show_ws_code: Some(self.settings.show_ws_code),
+            show_breaks: Some(self.settings.show_breaks),
             code_theme: Some(self.settings.code_theme),
             filter_ctx: Some((self.settings.filter_context, self.settings.filter_entries)),
             id_keys: self.settings.id_keys.clone(),
@@ -2227,6 +2243,7 @@ mod tests {
             gutter: Some(false),
             wrap_column: Some(Some(100)),
             ruler: Some(None),
+            column_ruler: Some(true),
             json_crumb: Some(false),
             log_sources: Some("deploy@web1|journal|docker|all|10000|60|1|0".into()),
             alert_options: Some("011".into()),
@@ -2250,6 +2267,7 @@ mod tests {
             ],
             show_ws: Some(true),
             show_ws_code: Some(false),
+            show_breaks: Some(true),
             code_theme: Some(super::super::theme::CodeTheme::Monokai),
             filter_ctx: Some((3, true)),
             id_keys: Some(vec!["rid".into(), "trace_id".into()]),

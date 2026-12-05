@@ -145,7 +145,9 @@ keyboard shortcuts.
   text at its own size.
 - **Full screen and zen mode**: F11 for full screen; View → Zen mode (Ctrl+Shift+F11) hides the
   menu, tab, level and status bars (the menu comes back at the top edge, Esc leaves); View → Line
-  numbers turns the gutter off in the text and table views.
+  numbers turns the gutter off in the text and table views; View → Column ruler shows a scale of
+  columns above the text (a tick per column, numbers every 10, counted from 0) with the caret's
+  column marked, scrolling with the text and following tabs, wide characters and wrapped rows.
 - **Other**: line numbers, zoom (Ctrl+wheel), word wrap (off by default; View → Wrap at the window
   width or a column, View → Ruler at column), light/dark theme,
   read-only toggle (auto for read-only files), external change detection with Reload, and a
@@ -240,7 +242,7 @@ keyboard shortcuts.
   on a softer background, slightly taller rows, the caret's line number lit, and thin indent
   guides at each level instead of whitespace marks (the step — 2 or 4 spaces, or tabs — is
   guessed from the start of the file; blank lines carry the guides of the lines around them).
-  Show whitespace is switched for code apart from other text, so logs can keep showing it.
+  Show spaces and tabs is switched for code apart from other text, so logs can keep showing it.
   **View → Theme → Code colours** picks the palette of code apart from the interface's theme:
   One Dark / One Light (following the theme), Monokai, GitHub Dark, GitHub Light, Solarized Dark
   or Solarized Light — background, text, line numbers, caret and every kind of token; Copy as
@@ -372,8 +374,9 @@ keyboard shortcuts.
 - **Multiple cursors**: Ctrl+D adds the next occurrence of the selection, Alt+click adds a
   cursor; typing, paste, Backspace, Delete, Enter and Tab change the text at all of them.
 - **Matching brackets and tags** highlighted next to the caret; Ctrl+] jumps to the partner.
-  **View → Show whitespace and line breaks** shows spaces, tabs and LF / CRLF / CR (on or off
-  for code and for other text separately).
+  **View → Show spaces and tabs** shows them as `·` and `→` (on or off for code and for other
+  text separately); **View → Show line breaks and end of file** marks LF / CRLF / CR as `↓` / `↵` /
+  `←` and the end of the file as `//`.
 - **JSON and XML**: **View → Structure** (Ctrl+Shift+J), an outline opened node by node (fine for a
   root array of millions of items, or an XML element tree), jumping to a path like `$.items[1234].id`
   (or `/catalog/item[1234]/price`) and copying the

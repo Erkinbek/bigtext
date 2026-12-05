@@ -269,6 +269,8 @@ pub struct Settings {
     /// View → Show whitespace and line breaks, in text and in code (off: indent guides only).
     pub show_ws: bool,
     pub show_ws_code: bool,
+    /// View → Show line breaks and end of file.
+    pub show_breaks: bool,
     /// View → Theme → Code colours.
     pub code_theme: theme::CodeTheme,
     /// Filter view: lines shown before and after each match, and whole log entries.
@@ -286,6 +288,8 @@ pub struct Settings {
     pub wrap_column: Option<u16>,
     /// View → Ruler at column.
     pub ruler: Option<u16>,
+    /// View → Column ruler: a scale of columns above the text.
+    pub column_ruler: bool,
     /// The JSON path at the caret in the status bar.
     pub json_crumb: bool,
     /// Edit → External tools.
@@ -867,6 +871,7 @@ impl BigTextApp {
                 saved: Vec::new(),
                 show_ws: false,
                 show_ws_code: false,
+                show_breaks: false,
                 code_theme: Default::default(),
                 filter_context: 0,
                 filter_entries: false,
@@ -876,6 +881,7 @@ impl BigTextApp {
                 show_gutter: true,
                 wrap_column: None,
                 ruler: None,
+                column_ruler: false,
                 json_crumb: true,
                 tools: Vec::new(),
             },
@@ -1005,6 +1011,7 @@ impl BigTextApp {
             app.settings.show_gutter = state.gutter.unwrap_or(true);
             app.settings.wrap_column = state.wrap_column.flatten();
             app.settings.ruler = state.ruler.flatten();
+            app.settings.column_ruler = state.column_ruler.unwrap_or(false);
             app.settings.json_crumb = state.json_crumb.unwrap_or(true);
             if let Some(l) = &state.log_sources {
                 app.log_sources.set_line(l);
@@ -1027,6 +1034,9 @@ impl BigTextApp {
             app.ai.cfg = ai_settings::AiConfig::from_lines(&state.ai);
             app.settings.show_ws = state.show_ws.unwrap_or(false);
             app.settings.show_ws_code = state.show_ws_code.unwrap_or(false);
+            // Line breaks were shown with the whitespace of other text before they had their own
+            // switch.
+            app.settings.show_breaks = state.show_breaks.unwrap_or(app.settings.show_ws);
             if let Some(root) = state.folder.take() {
                 app.restore_folder(
                     root,
@@ -2886,8 +2896,10 @@ impl eframe::App for BigTextApp {
         let show_ws = text_view::ShowWs {
             text: self.settings.show_ws,
             code: self.settings.show_ws_code,
+            breaks: self.settings.show_breaks,
         };
         let show_gutter = self.settings.show_gutter;
+        let column_ruler = self.settings.column_ruler;
         let (wrap_column, ruler) = (
             self.settings.wrap_column.map(usize::from),
             self.settings.ruler.map(usize::from),
@@ -2920,6 +2932,7 @@ impl eframe::App for BigTextApp {
                         pane: 0,
                         show_ws,
                         show_gutter,
+                        column_ruler,
                         wrap_column,
                         ruler,
                         diff: None,
@@ -2965,6 +2978,7 @@ impl eframe::App for BigTextApp {
                                 pane: 0,
                                 show_ws,
                                 show_gutter,
+                                column_ruler,
                                 wrap_column,
                                 ruler,
                                 diff: None,
@@ -2981,6 +2995,7 @@ impl eframe::App for BigTextApp {
                                 pane: 0,
                                 show_ws,
                                 show_gutter,
+                                column_ruler,
                                 wrap_column,
                                 ruler,
                                 diff: None,
@@ -3014,6 +3029,7 @@ impl eframe::App for BigTextApp {
                                     pane: 0,
                                     show_ws,
                                     show_gutter,
+                                    column_ruler,
                                     wrap_column,
                                     ruler,
                                     diff: None,
@@ -3031,6 +3047,7 @@ impl eframe::App for BigTextApp {
                                     pane: 1,
                                     show_ws,
                                     show_gutter,
+                                    column_ruler,
                                     wrap_column,
                                     ruler,
                                     diff: None,

@@ -47,7 +47,7 @@ pub struct ViewEnv<'a> {
     pub lang: super::highlight::Lang,
     /// Which split pane this is (0 = primary).
     pub pane: u8,
-    /// Spaces, tabs and line breaks shown as `·`, `→` and `↓` / `↵` / `←`.
+    /// Spaces and tabs shown as `·` and `→`, line breaks as `↓` / `↵` / `←`, the end as `//`.
     pub show_ws: ShowWs,
     /// Line numbers in the gutter.
     pub show_gutter: bool,
@@ -55,6 +55,8 @@ pub struct ViewEnv<'a> {
     pub wrap_column: Option<usize>,
     /// View → Ruler at column.
     pub ruler: Option<usize>,
+    /// View → Column ruler: a scale of columns above the text.
+    pub column_ruler: bool,
     /// The lines a comparison marks in this pane (side by side).
     pub diff: Option<DiffOverlay<'a>>,
 }
@@ -73,6 +75,8 @@ pub struct DiffOverlay<'a> {
 pub struct ShowWs {
     pub text: bool,
     pub code: bool,
+    /// View → Show line breaks and end of file: `↓` / `↵` / `←` and `//`.
+    pub breaks: bool,
 }
 
 impl ShowWs {
@@ -113,6 +117,83 @@ struct Loose {
     adv: f32,
 }
 
+/// View → Column ruler: a band above the text with a tick on the left edge of every column, a
+/// longer one every 5 and a number every 10 (counted from 0, as the ticks), and a block on the
+/// cell after the caret. It is laid out from the text's cells, so tabs, wide characters and
+/// wrapped rows read as they show.
+struct RulerScale {
+    height: f32,
+    font: FontId,
+    /// The width of a digit in `font`.
+    digit: f32,
+}
+
+impl RulerScale {
+    fn new(ui: &Ui, text_font: &FontId) -> RulerScale {
+        let font = FontId::monospace((text_font.size * 0.6).max(6.0));
+        let (digit, label_h) = ui
+            .ctx()
+            .fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
+        RulerScale {
+            height: (label_h + 4.0).round(),
+            font,
+            digit,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &self,
+        painter: &egui::Painter,
+        band: Rect,
+        text_x: egui::Rangef,
+        cells: Range<u32>,
+        x_of: &dyn Fn(u32) -> f32,
+        cw: f32,
+        caret_cell: Option<u32>,
+        look: &Look,
+    ) {
+        painter.rect_filled(band, 0.0, look.gutter);
+        let base = band.bottom() - 1.0;
+        painter.hline(
+            band.x_range(),
+            painter.round_to_pixel_center(base + 0.5),
+            egui::Stroke::new(1.0, look.gutter_line),
+        );
+        let p = painter.with_clip_rect(Rect::from_x_y_ranges(text_x, band.y_range()));
+        let tick = egui::Stroke::new(1.0, look.line_no);
+        let h = base - band.top();
+        // A number reaches left of its tick, so ticks just before the band are drawn too.
+        for c in cells.start.saturating_sub(3)..cells.end + 1 {
+            let x = p.round_to_pixel_center(x_of(c));
+            let len = match (c % 10, c % 5) {
+                (0, _) => h,
+                (_, 0) => (h * 0.5).round(),
+                _ => (h * 0.25).round().max(2.0),
+            };
+            p.vline(x, (base - len)..=base, tick);
+            if c % 10 == 0 && c > 0 {
+                // The last digit stands over column `c`, the others to the left of the tick.
+                p.text(
+                    pos2(x + self.digit + 0.5, band.top()),
+                    Align2::RIGHT_TOP,
+                    c.to_string(),
+                    self.font.clone(),
+                    look.line_no,
+                );
+            }
+        }
+        if let Some(c) = caret_cell {
+            let x = x_of(c);
+            p.rect_filled(
+                Rect::from_min_max(pos2(x + 1.0, base - (h * 0.45).round()), pos2(x + cw, base)),
+                0.0,
+                look.line_no_active,
+            );
+        }
+    }
+}
+
 /// Rows of code are this much taller than the font's line, as in code editors.
 const CODE_LINE_SPACING: f32 = 1.2;
 
@@ -124,13 +205,38 @@ struct Metrics {
     pad: f32,
 }
 
+/// How far the gutter, its line and the caret's line number background are from the text's
+/// background towards its colour, so the gutter stands apart in every theme.
+const GUTTER_TINT: f32 = 0.10;
+const GUTTER_LINE_TINT: f32 = 0.45;
+const LINE_NO_BG_TINT: f32 = 0.18;
+
+fn marks_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(90, 160, 255)
+    } else {
+        Color32::from_rgb(0, 128, 255)
+    }
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+}
+
 /// The colours of the text area: the theme's, or a code editor's for code.
 struct Look {
     bg: Color32,
     gutter: Color32,
+    /// The line between the gutter and the text.
+    gutter_line: Color32,
     fg: Color32,
     line_no: Color32,
     line_no_active: Color32,
+    /// Behind the caret's line number.
+    line_no_bg: Color32,
+    /// Spaces, tabs, line breaks and the end of the file when they are shown.
+    marks: Color32,
     cur_line: Color32,
     guide: Color32,
     caret: Color32,
@@ -146,10 +252,13 @@ impl Look {
             let c = crate::app::theme::code_colors(v.dark_mode);
             return Look {
                 bg: c.bg,
-                gutter: c.bg,
+                gutter: mix(c.bg, c.fg, GUTTER_TINT),
+                gutter_line: mix(c.bg, c.fg, GUTTER_LINE_TINT),
                 fg: c.fg,
                 line_no: c.line_no,
                 line_no_active: c.line_no_active,
+                line_no_bg: mix(c.bg, c.fg, LINE_NO_BG_TINT),
+                marks: marks_color(c.dark),
                 cur_line: c.cur_line,
                 guide: c.guide,
                 caret: c.caret,
@@ -158,12 +267,16 @@ impl Look {
             };
         }
         let weak = v.weak_text_color();
+        let (bg, fg) = (v.extreme_bg_color, v.text_color());
         Look {
-            bg: v.extreme_bg_color,
-            gutter: v.faint_bg_color,
-            fg: v.text_color(),
+            bg,
+            gutter: mix(bg, fg, GUTTER_TINT),
+            gutter_line: mix(bg, fg, GUTTER_LINE_TINT),
+            fg,
             line_no: weak,
-            line_no_active: v.text_color(),
+            line_no_active: fg,
+            line_no_bg: mix(bg, fg, LINE_NO_BG_TINT),
+            marks: marks_color(v.dark_mode),
             cur_line: if v.dark_mode {
                 Color32::from_white_alpha(8)
             } else {
@@ -312,8 +425,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
     if !show_h {
         doc.view.scroll_x = 0.0;
     }
+    let scale = env.column_ruler.then(|| RulerScale::new(ui, &font));
+    let ruler_h = scale.as_ref().map_or(0.0, |s| s.height);
     let text_rect = Rect::from_min_max(
-        pos2(full.left() + gutter_w + GUTTER_GAP, full.top()),
+        pos2(full.left() + gutter_w + GUTTER_GAP, full.top() + ruler_h),
         pos2(
             full.right() - SCROLLBAR,
             full.bottom() - if show_h { SCROLLBAR } else { 0.0 },
@@ -415,6 +530,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
     };
     painter.rect_filled(full, 0.0, look.bg);
     painter.rect_filled(gutter_rect, 0.0, look.gutter);
+    painter.vline(
+        painter.round_to_pixel_center(gutter_rect.right() - 0.5),
+        gutter_rect.y_range(),
+        egui::Stroke::new(1.0, look.gutter_line),
+    );
 
     let rows = if doc.is_ready() {
         match layout_rows_folded(
@@ -512,6 +632,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
     let mut advances: HashMap<String, f32> = HashMap::new();
     // Where the caret was drawn, for the input method's window.
     let mut caret_rect: Option<Rect> = None;
+    // The cell after the caret, for the column ruler.
+    let mut caret_cell: Option<u32> = None;
     for (i, row) in rows.iter().enumerate() {
         let y = text_rect.top() + i as f32 * m.rh;
         if y > text_rect.bottom() {
@@ -546,6 +668,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
         // Visible text of the row plus the byte ranges of placeholder (special) glyphs.
         let mut run = String::new();
         let mut specials: Vec<(usize, usize)> = Vec::new();
+        // Those of them that stand for spaces and tabs.
+        let mut ws_marks: Vec<(usize, usize)> = Vec::new();
         // The same characters as they are in the file (a tab, not `→   `), for highlighting, with
         // where each starts in `src` and in `run`; and the part of the row left of the screen.
         let mut src = String::new();
@@ -668,6 +792,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
             };
             if sp {
                 specials.push((at, at + s.len()));
+                if show_ws && (c.kind == CellKind::Tab || c.ch == ' ') {
+                    ws_marks.push((at, at + s.len()));
+                }
             }
             // Highlighting sees every character; a cluster painted apart takes its first one's
             // colour.
@@ -695,6 +822,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
         let text = Shown {
             run: &run,
             specials: &specials,
+            ws_marks: &ws_marks,
             src: &src,
             map: &map,
         };
@@ -846,7 +974,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
             }
         }
         // The line break: LF, CRLF or CR.
-        if show_ws && reached_end && row.is_last_in_seg() && row.seg.has_nl {
+        if env.show_ws.breaks && reached_end && row.is_last_in_seg() && row.seg.has_nl {
             let glyph = if row.seg.next - row.seg.content_end >= 2 * codec.unit() as u64 {
                 "↵"
             } else if codec.nl == bigtext::encoding::NlByte::Cr {
@@ -859,10 +987,28 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
                 Align2::LEFT_TOP,
                 glyph,
                 font.clone(),
-                weak,
+                look.marks,
+            );
+        }
+        // The end of the file: after its last character, or at the start of the empty line after
+        // a final line break.
+        if env.show_ws.breaks
+            && doc.is_ready()
+            && reached_end
+            && row.is_last_in_seg()
+            && !row.seg.has_nl
+            && row.end == doc.buf.len()
+        {
+            text_painter.text(
+                pos2(x_of(end_cell), y + m.pad),
+                Align2::LEFT_TOP,
+                "//",
+                font.clone(),
+                look.marks,
             );
         }
         if row_has_caret {
+            caret_cell = Some(cell_for(caret));
             let mut x = x_of(cell_for(caret));
             let preedit = &doc.view.preedit;
             if focused && active_pane && !preedit.text.is_empty() {
@@ -926,6 +1072,14 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
         };
         if !label.is_empty() && env.show_gutter {
             let color = if caret_label == Some(i) {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(gutter_rect.left(), y),
+                        pos2(gutter_rect.right() - 1.0, y + m.rh),
+                    ),
+                    0.0,
+                    look.line_no_bg,
+                );
                 look.line_no_active
             } else {
                 look.line_no
@@ -969,8 +1123,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
             let color = visuals.weak_text_color();
             if starts_line {
                 let (c, r) = (
-                    pos2(gutter_rect.right() - 3.0, y + m.rh * 0.5),
-                    (m.rh * 0.22).max(2.5),
+                    pos2(gutter_rect.right() - 4.5, y + m.rh * 0.5),
+                    (m.rh * 0.18).max(2.5),
                 );
                 painter.add(egui::Shape::convex_polygon(
                     vec![
@@ -1089,6 +1243,19 @@ pub fn show(ui: &mut Ui, doc: &mut Document, env: &mut ViewEnv) {
                 egui::Stroke::new(1.0, weak.gamma_multiply(0.45)),
             );
         }
+    }
+    if let Some(s) = &scale {
+        let band = Rect::from_min_max(full.min, pos2(text_rect.right(), text_rect.top()));
+        s.paint(
+            &painter,
+            band,
+            text_rect.x_range(),
+            first_cell..first_cell + vis_cells,
+            &x_of,
+            m.cw,
+            caret_cell,
+            &look,
+        );
     }
     if focused && doc.is_ready() {
         // The input method puts its candidate window next to the caret (kept in the text area).
@@ -1223,6 +1390,7 @@ fn indent_unit(doc: &mut Document) -> u32 {
 struct Shown<'a> {
     run: &'a str,
     specials: &'a [(usize, usize)],
+    ws_marks: &'a [(usize, usize)],
     src: &'a str,
     map: &'a [(usize, usize)],
 }
@@ -1266,6 +1434,11 @@ fn build_job(
     for &(a, b) in shown.specials {
         for x in &mut colors[a..b] {
             *x = weak;
+        }
+    }
+    for &(a, b) in shown.ws_marks {
+        for x in &mut colors[a..b] {
+            *x = look.marks;
         }
     }
     let mut start = 0;
