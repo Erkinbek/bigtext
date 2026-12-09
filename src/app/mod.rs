@@ -41,6 +41,7 @@ mod i18n_pt;
 mod i18n_texts;
 mod i18n_tr;
 mod i18n_zh;
+mod i18n_zh_tw;
 pub mod join_tables;
 pub mod json_crumb;
 pub mod json_diff_panel;
@@ -1198,7 +1199,7 @@ impl BigTextApp {
                 .or_else(|| state.lang.is_none().then(i18n::system_lang).flatten())
             {
                 i18n::set_lang(l);
-                if l == i18n::Lang::Zh {
+                if l.is_chinese() {
                     let _ = fonts::apply_font(&cc.egui_ctx, app.settings.font_path.as_deref());
                 }
             }

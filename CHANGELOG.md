@@ -5,6 +5,12 @@ All notable changes to BigText. Each release on
 
 ## Unreleased
 
+### Added
+
+- **Traditional Chinese (Taiwan)** joins the interface languages (View → Language → 繁體中文). A
+  first start on a system set to `zh-TW`, `zh-HK`, `zh-MO` or `zh-Hant` picks it; before,
+  these got Simplified Chinese. On Windows it prefers Microsoft JhengHei for Chinese characters.
+
 ### Fixed (contributed by Bountyacaunt)
 
 - On Wayland, a file opened from the file manager or another program brings the BigText already

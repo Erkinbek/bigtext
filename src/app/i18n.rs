@@ -17,10 +17,12 @@ pub enum Lang {
     Pt,
     De,
     Tr,
+    /// Traditional Chinese (Taiwan).
+    ZhTw,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 8] = [
+    pub const ALL: [Lang; 9] = [
         Lang::En,
         Lang::Ru,
         Lang::Uz,
@@ -29,6 +31,7 @@ impl Lang {
         Lang::Pt,
         Lang::De,
         Lang::Tr,
+        Lang::ZhTw,
     ];
 
     /// Native name, shown in the language menu.
@@ -42,6 +45,7 @@ impl Lang {
             Lang::Pt => "Português",
             Lang::De => "Deutsch",
             Lang::Tr => "Türkçe",
+            Lang::ZhTw => "繁體中文",
         }
     }
 
@@ -55,11 +59,17 @@ impl Lang {
             Lang::Pt => "pt",
             Lang::De => "de",
             Lang::Tr => "tr",
+            Lang::ZhTw => "zh-TW",
         }
     }
 
     pub fn from_code(s: &str) -> Option<Lang> {
         Lang::ALL.into_iter().find(|l| l.code() == s)
+    }
+
+    /// Simplified or Traditional Chinese: both need a font with Chinese characters.
+    pub fn is_chinese(self) -> bool {
+        matches!(self, Lang::Zh | Lang::ZhTw)
     }
 }
 
@@ -78,8 +88,23 @@ pub fn lang() -> Lang {
 
 /// The language the system is set to, when BigText speaks it (for a first start).
 pub fn system_lang() -> Option<Lang> {
-    let tag = os_locale()?;
-    let primary = tag.split(['-', '_', '.', '@']).next()?.to_ascii_lowercase();
+    locale_lang(&os_locale()?)
+}
+
+/// The language of a locale tag such as `zh_TW.UTF-8` or `zh-Hant-HK`.
+fn locale_lang(tag: &str) -> Option<Lang> {
+    let mut parts = tag
+        .split(['-', '_', '.', '@'])
+        .map(|p| p.to_ascii_lowercase());
+    let primary = parts.next()?;
+    if primary == "zh" {
+        // A script subtag decides; otherwise Taiwan, Hong Kong and Macau write Traditional
+        // characters.
+        let rest: Vec<String> = parts.collect();
+        let has = |s: &str| rest.iter().any(|p| p == s);
+        let traditional = !has("hans") && (has("hant") || has("tw") || has("hk") || has("mo"));
+        return Some(if traditional { Lang::ZhTw } else { Lang::Zh });
+    }
     Lang::from_code(&primary)
 }
 
@@ -104,7 +129,7 @@ fn os_locale() -> Option<String> {
 type Table = HashMap<&'static str, &'static str>;
 
 fn table(l: Lang) -> Option<&'static Table> {
-    static TABLES: [OnceLock<Table>; 8] = [const { OnceLock::new() }; 8];
+    static TABLES: [OnceLock<Table>; 9] = [const { OnceLock::new() }; 9];
     let column = |col: usize| -> Table {
         TEXTS
             .iter()
@@ -125,6 +150,7 @@ fn table(l: Lang) -> Option<&'static Table> {
         Lang::Pt => cell.get_or_init(|| pairs(super::i18n_pt::PT)),
         Lang::De => cell.get_or_init(|| pairs(super::i18n_de::DE)),
         Lang::Tr => cell.get_or_init(|| pairs(super::i18n_tr::TR)),
+        Lang::ZhTw => cell.get_or_init(|| pairs(super::i18n_zh_tw::ZH_TW)),
     })
 }
 
@@ -553,8 +579,9 @@ mod tests {
 
     #[test]
     fn every_language_has_every_text() {
-        let tables: [(&str, &[(&str, &str)]); 5] = [
+        let tables: [(&str, &[(&str, &str)]); 6] = [
             ("zh", crate::app::i18n_zh::ZH),
+            ("zh-TW", crate::app::i18n_zh_tw::ZH_TW),
             ("es", crate::app::i18n_es::ES),
             ("pt", crate::app::i18n_pt::PT),
             ("de", crate::app::i18n_de::DE),
@@ -582,6 +609,27 @@ mod tests {
         }
         for l in Lang::ALL {
             assert_eq!(Lang::from_code(l.code()), Some(l));
+        }
+    }
+
+    #[test]
+    fn locale_tags() {
+        for (tag, l) in [
+            ("zh_TW.UTF-8", Some(Lang::ZhTw)),
+            ("zh-TW", Some(Lang::ZhTw)),
+            ("zh-HK", Some(Lang::ZhTw)),
+            ("zh-MO", Some(Lang::ZhTw)),
+            ("zh-Hant", Some(Lang::ZhTw)),
+            ("zh-Hant-SG", Some(Lang::ZhTw)),
+            ("zh_CN.UTF-8", Some(Lang::Zh)),
+            ("zh-CN", Some(Lang::Zh)),
+            ("zh-SG", Some(Lang::Zh)),
+            ("zh-Hans-HK", Some(Lang::Zh)),
+            ("zh", Some(Lang::Zh)),
+            ("de_DE.UTF-8", Some(Lang::De)),
+            ("ja_JP", None),
+        ] {
+            assert_eq!(locale_lang(tag), l, "{tag}");
         }
     }
 

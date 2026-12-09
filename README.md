@@ -88,9 +88,9 @@ OS cache; how they were measured is under [Measured performance](#measured-perfo
   so a 50 GB file costs as little as a small one, and a change waits for **Apply**. Off until you
   choose a provider: a cloud API or a model on your own computer (Ollama, LM Studio, llama.cpp);
   see [Privacy](#privacy).
-- **Eight interface languages.** English, Russian, Uzbek, Chinese, Spanish, Portuguese, German
-  and Turkish; a first start picks the system's language. In the text, Arabic and Hebrew lines
-  read right to left with their letters joined.
+- **Nine interface languages.** English, Russian, Uzbek, Simplified and Traditional Chinese,
+  Spanish, Portuguese, German and Turkish; a first start picks the system's language. In the
+  text, Arabic and Hebrew lines read right to left with their letters joined.
 
 Scripts get the same streaming code without a window in `bigtext-cli` (see [USAGE.md](USAGE.md)).
 Every feature is described in [FEATURES.md](FEATURES.md).

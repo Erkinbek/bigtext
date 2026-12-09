@@ -165,9 +165,13 @@ impl BigTextApp {
             if super::fonts::apply_font(ctx, Some(&f)).is_ok() {
                 self.settings.font_path = Some(f);
             }
-        } else if let (Some(ctx), Some(i18n::Lang::Zh)) =
-            (ctx, p.lang.as_deref().and_then(i18n::Lang::from_code))
-        {
+        } else if let (Some(ctx), Some(true)) = (
+            ctx,
+            p.lang
+                .as_deref()
+                .and_then(i18n::Lang::from_code)
+                .map(i18n::Lang::is_chinese),
+        ) {
             // Chinese needs a font with its characters.
             let _ = super::fonts::apply_font(ctx, self.settings.font_path.as_deref());
         }
