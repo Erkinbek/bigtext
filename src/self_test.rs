@@ -3830,6 +3830,32 @@ impl SelfTest {
             shot_step("selftest-zh.png"),
         );
         s(
+            "interface in Traditional Chinese: Taiwan texts, the same font with Chinese characters",
+            Box::new(|app, c| {
+                use crate::app::i18n::{self, Lang};
+                let Some(ctx) = app.test_ctx() else {
+                    return Step::Fail("no context".into());
+                };
+                if c.first() {
+                    i18n::set_lang(Lang::ZhTw);
+                    let _ = crate::app::fonts::apply_font(&ctx, None);
+                    return Step::Wait;
+                }
+                // Simplified says 文件 here, so this tells the two tables apart.
+                let file = i18n::tr("File");
+                let font = egui::FontId::proportional(14.0);
+                let drawn = ctx.fonts_mut(|f| f.glyph_width(&font, '檔')) > 0.0;
+                check(
+                    file == "檔案" && drawn,
+                    format!("File → {file}, 檔 drawn: {drawn}"),
+                )
+            }),
+        );
+        s(
+            "screenshot: Traditional Chinese interface",
+            shot_step("selftest-zh-tw.png"),
+        );
+        s(
             "updates: the first start asks before checking; Escape puts the question off",
             Box::new(|app, c| {
                 if c.first() {

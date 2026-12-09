@@ -252,10 +252,12 @@ keyboard shortcuts.
   "Trojan Source" attack does. **View → Right-to-left text in reading order** turns it off (the
   stored order, as before); kept across sessions.
 - **Interface languages**: English, Russian, Uzbek, Simplified Chinese, Spanish, Brazilian
-  Portuguese, German and Turkish (View → Language), kept across sessions; a first start speaks
-  the system's language when it is one of them. In Chinese a system font with its characters
-  (Microsoft YaHei, PingFang, Noto Sans CJK…) is added behind the built-in fonts.
-  A unit test checks that every interface text has all seven translations with the same
+  Portuguese, German, Turkish and Traditional Chinese (Taiwan) (View → Language), kept across
+  sessions; a first start speaks the system's language when it is one of them (`zh-TW`,
+  `zh-HK`, `zh-MO` and `zh-Hant` pick Traditional Chinese). In Chinese a system font with its
+  characters (Microsoft YaHei, or Microsoft JhengHei for Traditional, PingFang, Noto Sans CJK…)
+  is added behind the built-in fonts.
+  A unit test checks that every interface text has all eight translations with the same
   placeholders. Error details that come from the operating system stay in English.
 - **Command palette** (Ctrl+Shift+P): type a few letters of any command (menus, views, text
   operations) and press Enter. **Help → Keyboard shortcuts** lists every command with its key;

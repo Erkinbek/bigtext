@@ -129,6 +129,7 @@ pub fn language_name(code: &str) -> &'static str {
         "ru" => "Russian",
         "uz" => "Uzbek (Latin script)",
         "zh" => "Simplified Chinese",
+        "zh-TW" => "Traditional Chinese (Taiwan)",
         "es" => "Spanish",
         "pt" => "Brazilian Portuguese",
         "de" => "German",

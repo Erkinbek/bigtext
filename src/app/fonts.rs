@@ -470,13 +470,25 @@ pub fn apply_font(ctx: &egui::Context, path: Option<&Path>) -> Result<bool, Stri
             .or_default()
             .insert(0, "user-mono".into());
     }
-    if super::i18n::lang() == super::i18n::Lang::Zh {
+    let lang = super::i18n::lang();
+    if lang.is_chinese() {
+        // Microsoft JhengHei draws Traditional characters the Taiwan way, so in Traditional
+        // Chinese it goes first even when another Chinese font is loaded already.
+        let jhenghei = if lang == super::i18n::Lang::ZhTw {
+            ["msjh.ttc", "msjh.ttf"]
+                .iter()
+                .filter_map(|f| font_path(f))
+                .find(|p| p.is_file())
+        } else {
+            None
+        };
         // The menus need it at once.
         let mut v = FALLBACKS.lock().unwrap();
-        match v.iter().position(|(p, _)| {
-            CJK_FONTS
+        match v.iter().position(|(p, _)| match &jhenghei {
+            Some(j) => p == j,
+            None => CJK_FONTS
                 .iter()
-                .any(|f| font_path(f).as_deref() == Some(p.as_path()))
+                .any(|f| font_path(f).as_deref() == Some(p.as_path())),
         }) {
             Some(i) => {
                 let cjk = v.remove(i);
@@ -484,9 +496,9 @@ pub fn apply_font(ctx: &egui::Context, path: Option<&Path>) -> Result<bool, Stri
             }
             None => {
                 drop(v);
-                let _ = CJK_FONTS
-                    .iter()
-                    .filter_map(|f| font_path(f))
+                let _ = jhenghei
+                    .into_iter()
+                    .chain(CJK_FONTS.iter().filter_map(|f| font_path(f)))
                     .any(|p| add_fallback(&p, '中', true));
             }
         }
