@@ -10,6 +10,10 @@ All notable changes to BigText. Each release on
 - On Wayland, a file opened from the file manager or another program brings the BigText already
   running to the front, also when it is minimized. The file used to open in a window that stayed
   where it was.
+- A file opened while an older BigText is still running (after an update) goes to that window
+  instead of a second one.
+- On X11, a file handed to the running BigText ends the launch feedback at once: a GTK desktop
+  or program (Telegram, for example) kept the busy cursor for 30 seconds.
 
 ## 0.23.0 — 2026-12-09
 

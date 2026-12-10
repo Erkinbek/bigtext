@@ -6,6 +6,8 @@ mod bench_ui;
 mod cli;
 mod instance;
 mod self_test;
+#[cfg(target_os = "linux")]
+mod startup_notify;
 mod view;
 
 use std::path::PathBuf;
@@ -209,6 +211,8 @@ fn main() -> eframe::Result {
             activation: instance::activation_token(),
         };
         if instance::lock_path().is_some_and(|lock| instance::try_send(&lock, &start)) {
+            #[cfg(target_os = "linux")]
+            startup_notify::finish();
             return Ok(());
         }
     }
