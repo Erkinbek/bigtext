@@ -38,7 +38,8 @@ fn usable_token(token: &str) -> bool {
 }
 
 /// The request's lines: files with their lines, the search, follow, hex, the activation token.
-pub fn encode(start: &StartOptions, token: &str) -> String {
+/// `activate`: with the activation token, if there is one.
+pub fn encode(start: &StartOptions, token: &str, activate: bool) -> String {
     let mut s = format!("{MAGIC} {token}\n");
     for (p, line) in &start.files {
         // A remote address (user@host:/path, https://…) goes as it is.
@@ -72,7 +73,11 @@ pub fn encode(start: &StartOptions, token: &str) -> String {
     if start.hex {
         s.push_str("hex\n");
     }
-    if let Some(t) = start.activation.as_deref().filter(|t| usable_token(t)) {
+    if let Some(t) = start
+        .activation
+        .as_deref()
+        .filter(|t| activate && usable_token(t))
+    {
         s.push_str(&format!("activate\t{t}\n"));
     }
     s.push_str(".\n");
@@ -124,8 +129,28 @@ pub fn decode(lines: &[String], token: &str) -> Option<StartOptions> {
 
 /// Hands `start` to the running BigText; true when it took it.
 pub fn try_send(lock: &Path, start: &StartOptions) -> bool {
+    match send(lock, start, true) {
+        Reply::Ok => true,
+        // A BigText older than the activate line refuses the whole request and opens nothing,
+        // so it gets the request again without that line. Not after any other answer or the
+        // wait running out: the files may have been opened then.
+        Reply::Closed if start.activation.as_deref().is_some_and(usable_token) => {
+            matches!(send(lock, start, false), Reply::Ok)
+        }
+        _ => false,
+    }
+}
+
+enum Reply {
+    Ok,
+    /// The connection was closed without a byte back: the request was refused.
+    Closed,
+    Other,
+}
+
+fn send(lock: &Path, start: &StartOptions, activate: bool) -> Reply {
     let Ok(text) = std::fs::read_to_string(lock) else {
-        return false;
+        return Reply::Other;
     };
     let mut parts = text.split_whitespace();
     let (Some(port), Some(token), pid) = (
@@ -133,11 +158,11 @@ pub fn try_send(lock: &Path, start: &StartOptions) -> bool {
         parts.next(),
         parts.next().and_then(|p| p.parse::<u32>().ok()),
     ) else {
-        return false;
+        return Reply::Other;
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
-        return false;
+        return Reply::Other;
     };
     let _ = s.set_read_timeout(Some(Duration::from_millis(2000)));
     let _ = s.set_write_timeout(Some(Duration::from_millis(1000)));
@@ -155,11 +180,17 @@ pub fn try_send(lock: &Path, start: &StartOptions) -> bool {
     }
     #[cfg(not(windows))]
     let _ = pid;
-    if s.write_all(encode(start, token).as_bytes()).is_err() {
-        return false;
+    if s.write_all(encode(start, token, activate).as_bytes())
+        .is_err()
+    {
+        return Reply::Other;
     }
     let mut reply = String::new();
-    BufReader::new(&s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+    match BufReader::new(&s).read_line(&mut reply) {
+        Ok(0) => Reply::Closed,
+        Ok(_) if reply.trim() == "ok" => Reply::Ok,
+        _ => Reply::Other,
+    }
 }
 
 /// Listens for other launches; each request goes to `deliver`. The lock file names this
@@ -319,7 +350,7 @@ mod tests {
                 activation: activation.map(Into::into),
                 ..Default::default()
             };
-            let lines: Vec<String> = encode(&start, "t").lines().map(Into::into).collect();
+            let lines: Vec<String> = encode(&start, "t", true).lines().map(Into::into).collect();
             let got = decode(&lines, "t").unwrap();
             assert_eq!(got.files.len(), 1);
             got.activation
@@ -328,6 +359,81 @@ mod tests {
         assert_eq!(sent(None), None);
         assert_eq!(sent(Some("")), None);
         assert_eq!(sent(Some("x\nfile\t/etc/passwd\t")), None);
+    }
+
+    /// A fake running BigText on its own lock file: `answer` gets each request's lines and
+    /// says what to send back (`None`: close without a word); the requests are kept.
+    fn fake_server(
+        dir: &Path,
+        answer: impl Fn(&[String]) -> Option<&'static str> + Send + 'static,
+    ) -> (PathBuf, Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let lock = dir.join("instance.lock");
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(&lock, format!("{port} tok 1\n")).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut s) = conn else { continue };
+                let lines: Vec<String> = BufReader::new(&s)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|l| l != ".")
+                    .collect();
+                let reply = answer(&lines);
+                kept.lock().unwrap().push(lines);
+                if let Some(r) = reply {
+                    let _ = s.write_all(r.as_bytes());
+                    std::thread::sleep(Duration::from_millis(2500));
+                }
+            }
+        });
+        (lock, seen)
+    }
+
+    fn with_token() -> StartOptions {
+        StartOptions {
+            files: vec![(PathBuf::from("/logs/a.log"), None)],
+            activation: Some("kwin-7".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_older_window_that_refuses_the_token_gets_the_files_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // An older BigText does not know the activate line: it closes without a word.
+        let (lock, seen) = fake_server(dir.path(), |lines| {
+            (!lines.iter().any(|l| l.starts_with("activate"))).then_some("ok\n")
+        });
+        assert!(try_send(&lock, &with_token()));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].iter().any(|l| l == "activate\tkwin-7"));
+        assert!(!seen[1].iter().any(|l| l.starts_with("activate")));
+        assert!(seen[1].iter().any(|l| l.starts_with("file\t")));
+    }
+
+    #[test]
+    fn a_window_that_answers_or_stays_silent_gets_one_request() {
+        let dir = tempfile::tempdir().unwrap();
+        // Something else than "ok": maybe opened, so not sent again.
+        let (lock, seen) = fake_server(dir.path(), |_| Some("busy\n"));
+        assert!(!try_send(&lock, &with_token()));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // No answer within the wait: maybe opened too.
+        let (lock, seen) = fake_server(dir.path(), |_| Some(""));
+        assert!(!try_send(&lock, &with_token()));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // Closed without a word, but there was no token to leave out.
+        let (lock, seen) = fake_server(dir.path(), |_| None);
+        let plain = StartOptions {
+            activation: None,
+            ..with_token()
+        };
+        assert!(!try_send(&lock, &plain));
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
