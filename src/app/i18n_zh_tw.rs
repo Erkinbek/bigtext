@@ -1837,4 +1837,11 @@ pub static ZH_TW: &[(&str, &str)] = &[
     ("{format}: {rows} rows, {groups}, {size}", "{format}：{rows} 列，{groups}，{size}"),
     ("{n} record batches", "{n} 個記錄批次"),
     ("{n} row groups", "{n} 個列群組"),
+    ("Compare two texts…", "比較兩段文字…"),
+    ("Compare two texts", "比較兩段文字"),
+    ("Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences.", "在每一側貼上或輸入文字，或開啟檔案。兩者並排開啟，F7 / Shift+F7 在差異之間跳轉。"),
+    ("Put the text on the clipboard on this side", "將剪貼簿中的文字放到這一側"),
+    ("{n} lines, {size}", "{n} 行，{size}"),
+    ("Paste or type the text here", "在此貼上或輸入文字"),
+    ("Fill in both sides first.", "請先填寫兩側。"),
 ];

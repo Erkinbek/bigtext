@@ -376,6 +376,11 @@ keyboard shortcuts.
   streamed, any size); **File → Apply patch…** applies a .diff/.patch to the document as one undo
   step, finding a hunk up to 4,096 lines away when it matches only one place there and listing
   the hunks it could not place.
+- **Compare two texts** (File → Compare two texts…, also on the toolbar and the start screen):
+  two sides to paste or type a text into, or to open a file on each. A paste or a file that
+  fills the second side starts the comparison: side A opens as a tab with B beside it, as
+  above. Pasted texts are temporary files, deleted on exit. File → Compare with… with no file
+  open opens it too.
 - **Lines only in this file…** (Search): the lines of one open file that occur nowhere in another,
   whatever their order, listed below the text with jumps, Save lines… and Copy lines; ignore
   timestamps and mask ids to compare two runs of a job. Works on files of any size (the other

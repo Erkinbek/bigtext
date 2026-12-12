@@ -1840,4 +1840,11 @@ pub static TR: &[(&str, &str)] = &[
     ("{format}: {rows} rows, {groups}, {size}", "{format}: {rows} satır, {groups}, {size}"),
     ("{n} record batches", "{n} kayıt grubu"),
     ("{n} row groups", "{n} satır grubu"),
+    ("Compare two texts…", "İki metni karşılaştır…"),
+    ("Compare two texts", "İki metni karşılaştır"),
+    ("Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences.", "Her iki tarafa bir metin yapıştırın ya da yazın veya bir dosya açın. Yan yana açılırlar; F7 / Shift+F7 farklar arasında gezinir."),
+    ("Put the text on the clipboard on this side", "Panodaki metni bu tarafa koy"),
+    ("{n} lines, {size}", "{n} satır, {size}"),
+    ("Paste or type the text here", "Metni buraya yapıştırın ya da yazın"),
+    ("Fill in both sides first.", "Önce iki tarafı da doldurun."),
 ];

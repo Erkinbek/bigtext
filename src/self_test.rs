@@ -13469,6 +13469,68 @@ r-2
             }),
         );
         s(
+            "compare two texts: a paste that fills side B opens A as a temporary tab with B beside it",
+            Box::new(|app, c| {
+                if c.first() {
+                    let side = |t: &str| crate::app::compare_texts::Side {
+                        text: t.into(),
+                        file: None,
+                    };
+                    app.diff = None;
+                    app.compare_texts.sides = [side("one\ntwo\nthree\n"), side("")];
+                    app.compare_texts.open = true;
+                    c.mark = 0;
+                    return Step::Wait;
+                }
+                if c.mark == 0 {
+                    // The window is drawn: a paste into side B's box, as Ctrl+V or its Paste
+                    // button makes.
+                    let (Some(ids), Some(ctx)) = (app.compare_texts.ids, app.test_ctx()) else {
+                        return Step::Wait;
+                    };
+                    if !app.compare_texts.open {
+                        return Step::Fail("the window closed by itself".into());
+                    }
+                    ctx.memory_mut(|m| m.request_focus(ids[1]));
+                    c.event(Event::Paste("one\n2\nthree\n".into()), NONE);
+                    c.mark = 1;
+                    return Step::Wait;
+                }
+                let waited = c.waited() > Duration::from_secs(5);
+                let wait = |what: String| {
+                    if waited {
+                        Step::Fail(what)
+                    } else {
+                        Step::Wait
+                    }
+                };
+                let Some(r) = &app.diff else {
+                    return wait("no comparison".into());
+                };
+                let done = r.data.lock().unwrap().done;
+                let b_ready = r.side.as_ref().is_some_and(|s| s.doc.is_ready());
+                if !done || !b_ready {
+                    return wait(format!("done {done}, B ready {b_ready}"));
+                }
+                let hunks = r.data.lock().unwrap().hunks.len();
+                let b_temp = r
+                    .other
+                    .path()
+                    .is_some_and(|p| app.compare_texts.temps.iter().any(|t| t == p));
+                let open = app.compare_texts.open;
+                let a = doc(app);
+                let (temporary, title, id) = (a.temporary, a.title.clone(), a.id);
+                c.mark = 0;
+                app.diff = None;
+                app.side_by_side = false;
+                app.close_tab(id, true);
+                check(
+                    hunks == 1 && b_temp && temporary && title == "A.txt" && !open,
+                    format!("{hunks} differences, B a temporary copy {b_temp}, A temporary {temporary} titled {title:?}, window open {open}"),
+                )
+            }),
+        );
+        s(
             "window place: the size the next start opens with, and a position on a screen there is",
             Box::new(|app, _c| {
                 let Some(ctx) = app.test_ctx() else {

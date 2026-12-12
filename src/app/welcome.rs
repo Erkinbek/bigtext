@@ -302,7 +302,7 @@ impl BigTextApp {
                 ui.label(tr("A text editor for huge files: it opens 1–50+ GB without loading them into memory."));
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    for c in [Cmd::Open, Cmd::OpenFolder, Cmd::OpenRemote] {
+                    for c in [Cmd::Open, Cmd::OpenFolder, Cmd::OpenRemote, Cmd::CompareTexts] {
                         let b = ui.button(tr(c.label()));
                         let b = match key(c) {
                             Some(k) => b.on_hover_text(k),

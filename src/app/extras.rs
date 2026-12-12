@@ -1428,6 +1428,8 @@ impl BigTextApp {
 
     pub(super) fn compare_dialog(&mut self) {
         if !self.docs.get(self.active).is_some_and(|d| d.is_ready()) {
+            // Nothing open to compare: two sides to fill instead.
+            self.compare_texts.open = true;
             return;
         }
         if let Some(other) = crate::app::native_dialog::file()
@@ -1485,8 +1487,10 @@ impl BigTextApp {
         else {
             return;
         };
+        let temp = self.is_compare_temp(&other);
         self.open_path(other);
-        if let Some(d) = self.docs.get(self.active) {
+        if let Some(d) = self.docs.get_mut(self.active) {
+            d.temporary |= temp;
             self.diff_pending = Some((d.id, a));
         }
     }

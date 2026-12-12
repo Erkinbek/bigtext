@@ -1840,4 +1840,11 @@ pub static PT: &[(&str, &str)] = &[
     ("{format}: {rows} rows, {groups}, {size}", "{format}: {rows} linhas, {groups}, {size}"),
     ("{n} record batches", "{n} lotes de registros"),
     ("{n} row groups", "{n} grupos de linhas"),
+    ("Compare two texts…", "Comparar dois textos…"),
+    ("Compare two texts", "Comparar dois textos"),
+    ("Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences.", "Cole ou digite um texto em cada lado, ou abra um arquivo. Eles abrem lado a lado, e F7 / Shift+F7 percorrem as diferenças."),
+    ("Put the text on the clipboard on this side", "Colocar neste lado o texto da área de transferência"),
+    ("{n} lines, {size}", "{n} linhas, {size}"),
+    ("Paste or type the text here", "Cole ou digite o texto aqui"),
+    ("Fill in both sides first.", "Preencha os dois lados primeiro."),
 ];

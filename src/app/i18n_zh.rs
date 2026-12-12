@@ -1837,4 +1837,11 @@ pub static ZH: &[(&str, &str)] = &[
     ("{format}: {rows} rows, {groups}, {size}", "{format}：{rows} 行，{groups}，{size}"),
     ("{n} record batches", "{n} 个记录批次"),
     ("{n} row groups", "{n} 个行组"),
+    ("Compare two texts…", "比较两段文本…"),
+    ("Compare two texts", "比较两段文本"),
+    ("Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences.", "在每一侧粘贴或输入文本，或打开文件。两者并排打开，F7 / Shift+F7 在差异之间跳转。"),
+    ("Put the text on the clipboard on this side", "将剪贴板中的文本放到这一侧"),
+    ("{n} lines, {size}", "{n} 行，{size}"),
+    ("Paste or type the text here", "在此粘贴或输入文本"),
+    ("Fill in both sides first.", "请先填写两侧。"),
 ];

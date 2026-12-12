@@ -11,6 +11,11 @@ All notable changes to BigText. Each release on
   if it was. If that place is on no screen any more (a monitor was unplugged), the window opens at
   the usual place. On Wayland, where a program does not place its window, the size and the
   maximized state come back.
+- **Compare two texts** (#33, File → Compare two texts…, also on the toolbar and the start
+  screen): two sides, each a pasted or typed text or a file. A paste or a file that fills the
+  second side, or the Compare button, opens side A as a tab with B beside it, in the side-by-side
+  comparison with F7 / Shift+F7 and Save as .diff…. Before, the second side had to be a file saved on disk, and File → Compare with… did
+  nothing without an open file; now it opens this window.
 
 ### Added (contributed by audichuang)
 

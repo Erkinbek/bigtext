@@ -2017,4 +2017,12 @@ pub static TEXTS: &[[&str; 3]] = &[
     ["{format}: {rows} rows, {groups}, {size}", "{format}: строк: {rows}, {groups}, {size}", "{format}: {rows} ta satr, {groups}, {size}"],
     ["{n} record batches", "пакетов записей: {n}", "{n} ta yozuv paketi"],
     ["{n} row groups", "групп строк: {n}", "{n} ta satr guruhi"],
+    // File → Compare two texts….
+    ["Compare two texts…", "Сравнить два текста…", "Ikki matnni taqqoslash…"],
+    ["Compare two texts", "Сравнение двух текстов", "Ikki matnni taqqoslash"],
+    ["Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences.", "Вставьте или введите текст с каждой стороны или откройте файл. Они откроются бок о бок, а F7 / Shift+F7 переходят по отличиям.", "Har bir tomonga matn qo'ying yoki yozing, yoki fayl oching. Ular yonma-yon ochiladi, F7 / Shift+F7 esa farqlar bo'ylab o'tadi."],
+    ["Put the text on the clipboard on this side", "Поместить текст из буфера обмена на эту сторону", "Buferdagi matnni shu tomonga qo'yish"],
+    ["{n} lines, {size}", "строк: {n}, {size}", "{n} ta satr, {size}"],
+    ["Paste or type the text here", "Вставьте или введите текст сюда", "Matnni shu yerga qo'ying yoki yozing"],
+    ["Fill in both sides first.", "Сначала заполните обе стороны.", "Avval ikkala tomonni to'ldiring."],
 ];

@@ -1840,4 +1840,11 @@ pub static DE: &[(&str, &str)] = &[
     ("{format}: {rows} rows, {groups}, {size}", "{format}: {rows} Zeilen, {groups}, {size}"),
     ("{n} record batches", "{n} Record-Batches"),
     ("{n} row groups", "{n} Zeilengruppen"),
+    ("Compare two texts…", "Zwei Texte vergleichen…"),
+    ("Compare two texts", "Zwei Texte vergleichen"),
+    ("Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences.", "Fügen Sie auf jeder Seite einen Text ein, tippen Sie ihn oder öffnen Sie eine Datei. Beide öffnen sich nebeneinander, und F7 / Shift+F7 springen durch die Unterschiede."),
+    ("Put the text on the clipboard on this side", "Den Text aus der Zwischenablage auf diese Seite setzen"),
+    ("{n} lines, {size}", "{n} Zeilen, {size}"),
+    ("Paste or type the text here", "Text hier einfügen oder tippen"),
+    ("Fill in both sides first.", "Füllen Sie zuerst beide Seiten aus."),
 ];

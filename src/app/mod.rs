@@ -14,6 +14,7 @@ pub mod columnar_window;
 pub mod columns;
 pub mod commands;
 pub mod compare_logs;
+pub mod compare_texts;
 #[cfg(test)]
 mod compat_tests;
 pub mod convert;
@@ -579,6 +580,8 @@ pub struct BigTextApp {
     results_running: bool,
     /// The window is full screen (as the system reported it this frame).
     pub fullscreen: bool,
+    /// File → Compare two texts….
+    pub compare_texts: compare_texts::CompareTexts,
     /// The window's place to save on exit (`window_place::track_window`).
     pub window_place: Option<window_place::WindowPlace>,
     /// The latest Go to this time in all tabs (older answers are dropped).
@@ -1107,6 +1110,7 @@ impl BigTextApp {
             results_running: false,
             fullscreen: false,
             window_place: None,
+            compare_texts: Default::default(),
             align_seq: 0,
             link_seq: 0,
             link_job: None,
@@ -3413,6 +3417,7 @@ impl eframe::App for BigTextApp {
         self.values_window(&ctx);
         self.join_window(&ctx);
         self.table_compare_window(&ctx);
+        self.compare_texts_window(&ctx);
         self.only_in_window(&ctx);
         self.archive_window(&ctx);
         self.unpack_dir_window(&ctx);
@@ -3505,6 +3510,7 @@ impl eframe::App for BigTextApp {
         self.raiser.close();
         notify::hide();
         self.apply_update_on_exit();
+        self.remove_compare_temps();
         // Unpacked copies are deleted once nothing maps them any more.
         let temps: Vec<PathBuf> = self
             .docs

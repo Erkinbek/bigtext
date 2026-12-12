@@ -39,6 +39,7 @@ pub enum Cmd {
     ShareSafely,
     SplitFile,
     Compare,
+    CompareTexts,
     CompareSideBySide,
     Properties,
     ColumnarInfo,
@@ -222,7 +223,7 @@ impl Cmd {
         Cmd::UnfoldAll,
     ];
 
-    pub const ALL: [Cmd; 148] = [
+    pub const ALL: [Cmd; 149] = [
         Cmd::New,
         Cmd::Open,
         Cmd::OpenHex,
@@ -245,6 +246,7 @@ impl Cmd {
         Cmd::ShareSafely,
         Cmd::SplitFile,
         Cmd::Compare,
+        Cmd::CompareTexts,
         Cmd::CompareSideBySide,
         Cmd::Properties,
         Cmd::ColumnarInfo,
@@ -438,6 +440,7 @@ impl Cmd {
             Cmd::ShareSafely => "Share safely…",
             Cmd::SplitFile => "Split file…",
             Cmd::Compare => "Compare with…",
+            Cmd::CompareTexts => "Compare two texts…",
             Cmd::CompareSideBySide => "Compare side by side",
             Cmd::Properties => "Properties…",
             Cmd::ColumnarInfo => "Parquet / Arrow file info…",
@@ -599,6 +602,7 @@ impl Cmd {
             | Cmd::ShareSafely
             | Cmd::SplitFile
             | Cmd::Compare
+            | Cmd::CompareTexts
             | Cmd::CompareSaved
             | Cmd::CompareBackup
             | Cmd::ApplyPatch
@@ -963,6 +967,7 @@ impl BigTextApp {
             Cmd::ShareSafely => self.open_share(),
             Cmd::SplitFile => self.open_split(),
             Cmd::Compare => self.compare_dialog(),
+            Cmd::CompareTexts => self.compare_texts.open = true,
             Cmd::CompareSaved => self.start_diff_with(super::extras::DiffOther::Saved),
             Cmd::ApplyPatch => self.apply_patch_dialog(),
             Cmd::ColumnEditor => self.open_column_editor(),
@@ -1582,6 +1587,7 @@ impl BigTextApp {
                     Cmd::ShareSafely,
                     Cmd::SplitFile,
                     Cmd::Compare,
+                    Cmd::CompareTexts,
                 ] {
                     run = run.or(self.item(ui, c));
                 }

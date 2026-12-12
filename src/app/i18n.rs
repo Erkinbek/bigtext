@@ -260,6 +260,7 @@ mod tests {
         "app" / "traces.rs",
         "app" / "columnar_window.rs",
         "app" / "compare_logs.rs",
+        "app" / "compare_texts.rs",
         "app" / "share.rs",
         "app" / "sql_dump.rs",
         "app" / "pivot.rs",
