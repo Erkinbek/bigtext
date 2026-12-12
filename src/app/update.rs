@@ -12,7 +12,7 @@ use egui::RichText;
 use bigtext::jobs::{self, human_bytes, CancelToken, Progress};
 use bigtext::update::{self, Block, Manager, Method, Span, Version};
 
-use super::extras::{self, Persisted};
+use super::extras::Persisted;
 use super::i18n::{tr, trf};
 use super::{BigTextApp, Msg};
 
@@ -365,10 +365,7 @@ impl BigTextApp {
         if matches!(p, Pending::Replaced { .. }) && !restart {
             return;
         }
-        if restart && self.persist {
-            // The new process restores this session, so it has to be on disk first.
-            extras::save_now(self.persisted());
-        }
+        // The new process restores this session: `on_exit` has written it already.
         let result = match &p {
             Pending::Replaced { exe, .. } => update::relaunch(exe),
             Pending::Installer { setup, .. } => update::run_installer(setup, restart),

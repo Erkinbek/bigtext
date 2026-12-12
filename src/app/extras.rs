@@ -137,6 +137,8 @@ pub struct Persisted {
     pub folder_expanded: Vec<PathBuf>,
     /// AI → AI settings: the `ai_*` lines as they are (see `ai_settings::AiConfig`).
     pub ai: Vec<String>,
+    /// The window's place when BigText closed.
+    pub window: Option<super::window_place::WindowPlace>,
 }
 
 /// What BigText remembers about a file, put back when it opens again.
@@ -462,6 +464,7 @@ pub(super) fn parse(text: &str) -> Persisted {
                     .split_once('|')
                     .and_then(|(n, e)| Some((n.parse().ok()?, e == "1")))
             }
+            "window" => p.window = super::window_place::WindowPlace::parse(v),
             "update_check" => p.update_check = Some(v == "1"),
             "update_asked" => p.update_asked = Some(v == "1"),
             "skip_version" => p.skip_version = Some(v.to_string()),
@@ -555,6 +558,9 @@ pub(super) fn serialize(p: &Persisted) -> String {
     }
     if let Some(c) = p.cvd {
         s.push_str(&format!("cvd={}\n", b(c)));
+    }
+    if let Some(w) = &p.window {
+        s.push_str(&format!("window={}\n", w.line()));
     }
     if let Some(x) = p.scale {
         s.push_str(&format!("scale={x}\n"));
@@ -1314,6 +1320,7 @@ impl BigTextApp {
                 }
                 list
             },
+            window: self.window_place,
         }
     }
 
@@ -2436,8 +2443,15 @@ mod tests {
                 ("a|b".into(), "(?P<x>.)".into()),
                 ("Two lines".into(), "(?P<x>a)\n(?P<y>b)".into()),
             ],
+            window: Some(super::super::window_place::WindowPlace {
+                pos: Some((-1280, 24)),
+                size: (1600, 900),
+                scale: 1.25,
+                maximized: true,
+            }),
         };
         let q0 = parse(&serialize(&p));
+        assert_eq!(q0.window, p.window);
         assert_eq!(parse(&serialize(&p)).saved, p.saved);
         assert_eq!(
             q0.log_formats,

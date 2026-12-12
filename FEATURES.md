@@ -123,6 +123,10 @@ keyboard shortcuts.
   grep result) opens it as a tab of the running window, at its line, and brings that window to
   the front; `--new-window` starts another one. (On macOS only terminal launches are handed
   over.)
+- **The window's place is kept**: BigText opens where it was closed, at the same size and
+  maximized if it was. A place on no screen any more (a monitor unplugged) gives the usual place;
+  on Wayland only the size and the maximized state come back, and a `--new-window` window keeps
+  the size but is placed by the system.
 - **Recovery journal**: a couple of seconds after a pause in editing, the edits of a modified
   document (its piece list and the bytes typed — a few KB for a thousand edits to a 50 GB file)
   are written next to the settings; after a crash or a power cut the next start offers

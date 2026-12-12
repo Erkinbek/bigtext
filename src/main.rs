@@ -265,10 +265,16 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    // The window opens where the last one closed; not for the self-test and the other tools,
+    // whose pictures need the same window every time.
+    if !tools {
+        let new_window = user.new_window;
+        options.window_builder = Some(Box::new(move |b| app::window_place::restore(b, new_window)));
+    }
     let result = eframe::run_native(
         "BigText",
         options,

@@ -13469,6 +13469,28 @@ r-2
             }),
         );
         s(
+            "window place: the size the next start opens with, and a position on a screen there is",
+            Box::new(|app, _c| {
+                let Some(ctx) = app.test_ctx() else {
+                    return Step::Fail("no context".into());
+                };
+                let size = ctx.content_rect().size() * ctx.pixels_per_point();
+                let Some(p) = app.window_place else {
+                    return Step::Fail("no place noted".into());
+                };
+                let same = (p.size.0 as f32 - size.x).abs() <= 1.0
+                    && (p.size.1 as f32 - size.y).abs() <= 1.0;
+                let on_screen = crate::app::window_place::kept_on_screen(&p);
+                check(
+                    same && !p.maximized && on_screen != Some(false),
+                    format!(
+                        "noted {}, the window is {size:?} px, kept on a screen: {on_screen:?}",
+                        p.line()
+                    ),
+                )
+            }),
+        );
+        s(
             "light theme off",
             Box::new(|_app, c| {
                 c.theme = Some(crate::app::theme::Theme::Dark);

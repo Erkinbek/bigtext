@@ -7,6 +7,13 @@ All notable changes to BigText. Each release on
 
 ### Added
 
+- **The window opens where it was closed** (#35): at the same position and size, and maximized
+  if it was. If that place is on no screen any more (a monitor was unplugged), the window opens at
+  the usual place. On Wayland, where a program does not place its window, the size and the
+  maximized state come back.
+
+### Added (contributed by audichuang)
+
 - **Traditional Chinese (Taiwan)** joins the interface languages (View → Language → 繁體中文). A
   first start on a system set to `zh-TW`, `zh-HK`, `zh-MO` or `zh-Hant` picks it; before,
   these got Simplified Chinese. On Windows it prefers Microsoft JhengHei for Chinese characters.

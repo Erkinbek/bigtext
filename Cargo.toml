@@ -106,8 +106,9 @@ raw-window-handle = "0.6"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-# Ending the launch feedback on X11 when the files go to the running window.
-x11rb = "0.13"
+# Ending the launch feedback on X11 when the files go to the running window; the monitors a
+# saved window place is checked against (RandR, which winit builds too).
+x11rb = { version = "0.13", features = ["randr"] }
 
 [build-dependencies]
 winresource = "0.1"

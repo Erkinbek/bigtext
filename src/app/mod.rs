@@ -96,6 +96,7 @@ pub mod toolbar;
 pub mod traces;
 pub mod update;
 pub mod welcome;
+pub mod window_place;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -578,6 +579,8 @@ pub struct BigTextApp {
     results_running: bool,
     /// The window is full screen (as the system reported it this frame).
     pub fullscreen: bool,
+    /// The window's place to save on exit (`window_place::track_window`).
+    pub window_place: Option<window_place::WindowPlace>,
     /// The latest Go to this time in all tabs (older answers are dropped).
     align_seq: u64,
     /// The latest time lookup of a linked view, and the job doing it.
@@ -1103,6 +1106,7 @@ impl BigTextApp {
             announcement: None,
             results_running: false,
             fullscreen: false,
+            window_place: None,
             align_seq: 0,
             link_seq: 0,
             link_job: None,
@@ -1111,6 +1115,7 @@ impl BigTextApp {
         app.search.query.case_sensitive = true;
         if persist {
             let mut state = extras::load();
+            app.window_place = state.window;
             if state.unreadable {
                 // Saving the defaults now would lose every saved search, key and highlight.
                 app.persist = false;
@@ -3001,6 +3006,7 @@ impl eframe::App for BigTextApp {
         self.sync_diff_marks();
 
         self.fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        self.track_window(&ctx);
         let zen = self.settings.zen;
         if zen {
             self.zen_menu(&ctx);
@@ -3491,6 +3497,11 @@ impl eframe::App for BigTextApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Written before the process ends, the window's last place too (a save on a worker
+        // thread could be cut short); a restart after an update restores this session.
+        if self.persist {
+            extras::save_now(self.persisted());
+        }
         self.raiser.close();
         notify::hide();
         self.apply_update_on_exit();
