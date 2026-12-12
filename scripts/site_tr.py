@@ -62,7 +62,7 @@ T = {
         ("CSV tabloları", "CSV ve TSV dosyaları metin kadar hızlı kayan bir tablo olarak açılır. Bir sütuna göre sıralayın, sütun istatistiklerini görün, bir sütuna göre filtreleyin; sütunları yeniden adlandırın, taşıyın, dışa aktarın veya silin. Tırnak içinde satır sonu olan bir kayıt tek satırdır. Enter ya da çift tıklamayla bir hücreyi tabloda düzenleyin, ok tuşlarıyla hücreden hücreye geçin. Tablonun üstündeki çubuk ayırıcıyı tek tıkla değiştirir: virgül, noktalı virgül, sekme, dikey çizgi ya da kendi seçtiğiniz bir karakter."),
         ("Metin araçları", "Satırları sıralayın, tekrarları kaldırın ve ters çevirin, büyük/küçük harfi değiştirin, boşlukları "
          "kırpın, JSON'u biçimlendirin veya küçültün ve Alt+sürükle sütun seçimiyle birçok satırı aynı anda düzenleyin."),
-        ("Kendi tarzınızda", "Bir komut paleti (Ctrl+Shift+P), değiştirilebilir kısayollar, herhangi bir eş aralıklı yazı tipi ve İngilizce, Rusça, Özbekçe, Çince, İspanyolca, Portekizce, Almanca veya Türkçe arayüz. Arapça ve İbranice satırlar sağdan sola okunur, Arapça harfler birleşik gösterilir."),
+        ("Kendi tarzınızda", "Bir komut paleti (Ctrl+Shift+P), değiştirilebilir kısayollar, herhangi bir eş aralıklı yazı tipi ve İngilizce, Rusça, Özbekçe, Basitleştirilmiş veya Geleneksel Çince, İspanyolca, Portekizce, Almanca veya Türkçe arayüz. Arapça ve İbranice satırlar sağdan sola okunur, Arapça harfler birleşik gösterilir."),
         ("Log analizi", "ERROR, WARN, INFO ve DEBUG filtreli bir seviye çubuğu ve sonraki hataya F8, bir zaman histogramı, "
          "log alanları, mesaj kalıpları, en sık değerler, zaman boşlukları ve her eşleşmenin çevresindeki ya da aynı "
          "istek kimliğini taşıyan satırlar. Arama → Logları karşılaştır (önce / sonra)… iki logu ya da bir logun iki zaman aralığını yan yana koyar: yeni ve kaybolan mesaj kalıpları, hata oranları ve istek süreleri."),
@@ -77,7 +77,7 @@ T = {
          "Excel'e dışa aktarma."),
         ("İstediğiniz gibi karşılaştırın", "Yan yana ya da birleşik diff olarak, sonraki ve önceki fark; boşlukları, "
          "büyük/küçük harfi veya zaman damgalarını yok sayma; yalnızca bir dosyada olan satırlar, anahtara göre CSV "
-         "karşılaştırma ve yamaların uygulanması."),
+         "karşılaştırma ve yamaların uygulanması. Dosya → İki metni karşılaştır… yapıştırılan iki metni de önce dosyaya kaydetmeden karşılaştırır."),
         ("Arşivler ve büyük düzenlemeler", "zip ve tar arşivlerindeki dosyalar, açılırken gösterilen .xz ve .bz2 dosyaları, "
          "doğrudan .gz veya .zst olarak kaydetme, çoklu imleç, bir sütun düzenleyici ve her boyutta dosyada sıralama, "
          "tekrar kaldırma veya herhangi bir komutu çalıştırma."),
@@ -85,7 +85,7 @@ T = {
          "slice, replace, CSV araçları ve JSON çıktısı için bigtext-cli kullanın. Oturumlar, taşınabilir mod ve ikinci "
          "bir başlatma çalışan pencerede açılır."),
         ("Herkes için rahat", "Yüksek karşıtlıklı ve renk körlüğüne uygun temalar, arayüz ölçekleme, ekran okuyucu desteği, "
-         "zen modu, metnin üstünde bir sütun cetveli, kılavuz çizgili bir sütunda kaydırma, tıklanabilir bir durum çubuğu ve her dosya için hatırlanan ayarlar."),
+         "zen modu, metnin üstünde bir sütun cetveli, kılavuz çizgili bir sütunda kaydırma, tıklanabilir bir durum çubuğu, her dosya için hatırlanan ayarlar ve kapattığınız yerde açılan bir pencere."),
         ("Rahat bir kod düzenleyici de", "Python, JavaScript, TypeScript, Java, C#, C/C++, Go, Rust, PHP, kabuk betikleri, "
          "YAML ve daha fazlası için One Dark, Monokai, GitHub veya Solarized renklerinde sözdizimi renkleri; Sublime "
          "Text'teki gibi bir klasör kenar çubuğu; dosya bulmak için Ctrl+P, bir dosyanın işlev ve sınıfları için Ctrl+R, "

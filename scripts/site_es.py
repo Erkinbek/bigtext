@@ -65,7 +65,7 @@ T = {
         ("Tablas CSV", "Los archivos CSV y TSV se abren como una tabla que se desplaza tan rápido como el texto. Ordena por una columna, obtén estadísticas de columna, filtra por una columna y renombra, mueve, exporta o elimina columnas. Un registro con saltos de línea entre comillas es una sola fila. Edita una celda en la propia tabla con Enter o con doble clic y pasa de una celda a otra con las flechas. Una barra sobre la tabla cambia el separador con un clic: coma, punto y coma, tabulador, barra vertical o un carácter propio."),
         ("Herramientas de texto", "Ordena, quita duplicados e invierte líneas, cambia mayúsculas, recorta espacios, "
          "formatea o minimiza JSON y edita muchas líneas a la vez con una selección de columna con Alt+arrastrar."),
-        ("A tu manera", "Una paleta de comandos (Ctrl+Mayús+P), atajos que puedes cambiar, cualquier fuente monoespaciada y una interfaz en inglés, ruso, uzbeko, chino, español, portugués, alemán o turco. Las líneas en árabe y hebreo se leen de derecha a izquierda, con las letras árabes unidas."),
+        ("A tu manera", "Una paleta de comandos (Ctrl+Mayús+P), atajos que puedes cambiar, cualquier fuente monoespaciada y una interfaz en inglés, ruso, uzbeko, chino simplificado o tradicional, español, portugués, alemán o turco. Las líneas en árabe y hebreo se leen de derecha a izquierda, con las letras árabes unidas."),
         ("Análisis de logs", "Una barra de niveles con filtros ERROR, WARN, INFO y DEBUG y F8 al siguiente error, un "
          "histograma de tiempo, campos del log, patrones de mensajes, valores más frecuentes, huecos de tiempo y las "
          "líneas alrededor de cada coincidencia o con el mismo id de petición. Buscar → Comparar logs (antes / después)… pone lado a lado dos logs, o dos intervalos de tiempo de uno: patrones de mensajes nuevos y desaparecidos, tasas de error y tiempos de respuesta."),
@@ -81,7 +81,7 @@ T = {
          "calculadas, gráficos de columnas, columnas fijas y ocultas, comprobación de filas y exportación a JSON, "
          "Markdown o Excel."),
         ("Compara a tu manera", "Lado a lado o como diff unificado, diferencia siguiente y anterior, ignorar espacios, "
-         "mayúsculas o marcas de tiempo, líneas que están en un solo archivo, CSV comparado por clave y parches aplicados."),
+         "mayúsculas o marcas de tiempo, líneas que están en un solo archivo, CSV comparado por clave y parches aplicados. Archivo → Comparar dos textos… compara también dos textos pegados, sin guardarlos antes en archivos."),
         ("Archivos comprimidos y grandes ediciones", "Archivos dentro de zip y tar, archivos .xz y .bz2 mostrados "
          "mientras se descomprimen, guardado directo a .gz o .zst, varios cursores, un editor de columnas y ordenar, "
          "quitar duplicados o ejecutar cualquier comando sobre un archivo de cualquier tamaño."),
@@ -89,8 +89,8 @@ T = {
          "para count, head, tail, slice, replace, herramientas CSV y salida JSON en scripts. Sesiones, modo portátil, y "
          "un segundo arranque abre en la ventana que ya está en marcha."),
         ("Cómodo para todos", "Temas de alto contraste y seguros para daltonismo, escalado de la interfaz, compatibilidad "
-         "con lectores de pantalla, modo zen, una regla de columnas sobre el texto, ajuste a una columna con línea guía, una barra de estado clicable y ajustes "
-         "recordados para cada archivo."),
+         "con lectores de pantalla, modo zen, una regla de columnas sobre el texto, ajuste a una columna con línea guía, una barra de estado clicable, ajustes "
+         "recordados para cada archivo y una ventana que se abre donde la cerraste."),
         ("También un editor de código cómodo", "Colores de sintaxis para Python, JavaScript, TypeScript, Java, C#, "
          "C/C++, Go, Rust, PHP, scripts de shell, YAML y más, en One Dark, Monokai, GitHub o Solarized; una barra "
          "lateral de carpeta como en Sublime Text; Ctrl+P para encontrar un archivo, Ctrl+R para las funciones y clases "

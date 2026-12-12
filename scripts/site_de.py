@@ -66,7 +66,7 @@ T = {
         ("Textwerkzeuge", "Zeilen sortieren, Duplikate entfernen und umkehren, Groß-/Kleinschreibung ändern, Leerraum "
          "entfernen, JSON formatieren oder minimieren und viele Zeilen auf einmal mit einer Spaltenauswahl per Alt+Ziehen "
          "bearbeiten."),
-        ("So, wie Sie es mögen", "Eine Befehlspalette (Strg+Umschalt+P), änderbare Tastenkürzel, jede Festbreitenschrift und eine Oberfläche auf Englisch, Russisch, Usbekisch, Chinesisch, Spanisch, Portugiesisch, Deutsch oder Türkisch. Arabische und hebräische Zeilen lesen sich von rechts nach links, arabische Buchstaben verbunden."),
+        ("So, wie Sie es mögen", "Eine Befehlspalette (Strg+Umschalt+P), änderbare Tastenkürzel, jede Festbreitenschrift und eine Oberfläche auf Englisch, Russisch, Usbekisch, Chinesisch (vereinfacht oder traditionell), Spanisch, Portugiesisch, Deutsch oder Türkisch. Arabische und hebräische Zeilen lesen sich von rechts nach links, arabische Buchstaben verbunden."),
         ("Log-Analyse", "Eine Level-Leiste mit Filtern für ERROR, WARN, INFO und DEBUG und F8 zum nächsten Fehler, ein "
          "Zeit-Histogramm, Log-Felder, Nachrichtenmuster, häufigste Werte, Zeitlücken und die Zeilen um jeden Treffer "
          "oder mit derselben Request-ID. Suchen → Logs vergleichen (vorher / nachher)… stellt zwei Logs oder zwei Zeiträume eines Logs nebeneinander: neue und verschwundene Nachrichtenmuster, Fehlerquoten und Antwortzeiten."),
@@ -83,7 +83,7 @@ T = {
          "Export nach JSON, Markdown oder Excel."),
         ("Vergleichen, wie Sie wollen", "Nebeneinander oder als Unified Diff, nächster und vorheriger Unterschied, "
          "Leerraum, Groß-/Kleinschreibung oder Zeitstempel ignorieren, Zeilen, die nur in einer Datei vorkommen, CSV "
-         "nach Schlüssel verglichen und Patches angewendet."),
+         "nach Schlüssel verglichen und Patches angewendet. Datei → Zwei Texte vergleichen… vergleicht auch zwei eingefügte Texte, ohne sie vorher als Dateien zu speichern."),
         ("Archive und große Änderungen", "Dateien in zip- und tar-Archiven, .xz- und .bz2-Dateien, die schon beim "
          "Entpacken angezeigt werden, direktes Speichern als .gz oder .zst, mehrere Cursor, ein Spalteneditor und "
          "Sortieren, Entdoppeln oder ein beliebiger Befehl für eine Datei jeder Größe."),
@@ -91,8 +91,8 @@ T = {
          "bigtext-cli für count, head, tail, slice, replace, CSV-Werkzeuge und JSON-Ausgabe in Skripten nutzen. "
          "Sitzungen, portabler Modus, und ein zweiter Start öffnet im laufenden Fenster."),
         ("Bequem für alle", "Kontrastreiche und farbenblindsichere Themen, Skalierung der Oberfläche, Unterstützung für "
-         "Bildschirmleser, Zen-Modus, ein Spaltenlineal über dem Text, Umbruch an einer Spalte mit Hilfslinie, eine anklickbare Statusleiste und "
-         "Einstellungen, die für jede Datei gespeichert werden."),
+         "Bildschirmleser, Zen-Modus, ein Spaltenlineal über dem Text, Umbruch an einer Spalte mit Hilfslinie, eine anklickbare Statusleiste, "
+         "Einstellungen, die für jede Datei gespeichert werden, und ein Fenster, das sich dort öffnet, wo Sie es geschlossen haben."),
         ("Auch ein angenehmer Code-Editor", "Syntaxfarben für Python, JavaScript, TypeScript, Java, C#, C/C++, Go, "
          "Rust, PHP, Shell-Skripte, YAML und mehr, in One Dark, Monokai, GitHub oder Solarized; eine Ordner-Seitenleiste "
          "wie in Sublime Text; Strg+P findet eine Datei, Strg+R die Funktionen und Klassen einer Datei, Strg+/ "
