@@ -2,13 +2,22 @@
 //!
 //! The selection is the bytes from `view.anchor` to `view.caret`, both included; Ctrl+C copies
 //! them as hex pairs.
+//!
+//! In a byte comparison (File → Compare binary files…) the other file is beside the document,
+//! scrolling with it, and the bytes that differ at the same offset are marked on both sides.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
-use egui::{pos2, Align2, CursorIcon, Event, EventFilter, FontId, Key, Pos2, Rect, Sense, Ui};
+use egui::{
+    pos2, Align2, Color32, CursorIcon, Event, EventFilter, FontId, Key, Pos2, Rect, Sense, Ui,
+};
+
+use bigtext::file::Source;
 
 use crate::app::document::Document;
 use crate::app::i18n::tr;
+use crate::app::theme::{role, Tone};
 
 const PER_ROW: u64 = 16;
 const SCROLLBAR: f32 = 14.0;
@@ -51,8 +60,34 @@ pub fn selection_hex(doc: &Document) -> Result<String, String> {
     Ok(hex_lines(&bytes))
 }
 
-/// Shows the view; returns a notice for the status bar (a copy that was too big).
-pub fn show(ui: &mut Ui, doc: &mut Document, font_size: f32, take_focus: bool) -> Option<String> {
+/// The other file of a byte comparison, shown beside the document.
+pub struct Against<'a> {
+    pub other: &'a Source,
+    /// The differences, in order: marks on the scrollbar.
+    pub ranges: &'a [Range<u64>],
+    /// Over the two panes: the document's name and the other file's.
+    pub names: [&'a str; 2],
+}
+
+/// Where a pane's columns are.
+#[derive(Clone, Copy)]
+struct Cols {
+    left: f32,
+    hex_x: f32,
+    ascii_x: f32,
+    /// The text column fits: two panes side by side may leave room only for the hex.
+    ascii: bool,
+}
+
+/// Shows the view, with the other file of a byte comparison beside the document; returns a
+/// notice for the status bar (a copy that was too big).
+pub fn show(
+    ui: &mut Ui,
+    doc: &mut Document,
+    font_size: f32,
+    take_focus: bool,
+    against: Option<Against>,
+) -> Option<String> {
     let font = FontId::monospace(font_size / ui.ctx().zoom_factor());
     let (cw, rh) = ui
         .ctx()
@@ -78,21 +113,53 @@ pub fn show(ui: &mut Ui, doc: &mut Document, font_size: f32, take_focus: bool) -
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
     let len = doc.buf.len();
-    let total_rows = len.div_ceil(PER_ROW).max(1);
-    let text = Rect::from_min_max(full.min, pos2(full.right() - SCROLLBAR, full.bottom()));
-    let bar = Rect::from_min_max(pos2(text.right(), full.top()), full.max);
+    let other_len = against.as_ref().map_or(0, |a| a.other.len());
+    // Scrolling reaches the end of the longer file.
+    let len_all = len.max(other_len);
+    let total_rows = len_all.div_ceil(PER_ROW).max(1);
+    let body = Rect::from_min_max(full.min, pos2(full.right() - SCROLLBAR, full.bottom()));
+    let bar = Rect::from_min_max(pos2(body.right(), full.top()), full.max);
+    // The panes: the document, and in a comparison the other file to its right, each under a
+    // line with its name.
+    let mid = body.center().x.round();
+    let panes = match &against {
+        None => vec![body],
+        Some(_) => vec![
+            Rect::from_min_max(body.min, pos2(mid - 2.0, body.bottom())),
+            Rect::from_min_max(pos2(mid + 2.0, body.top()), body.max),
+        ],
+    };
+    let head = if against.is_some() { rh + 4.0 } else { 0.0 };
+    let text = Rect::from_min_max(pos2(body.left(), body.top() + head), body.max);
     let n = ((text.height() / rh).floor() as u64).max(1);
-    let off_digits = if len > 0xFF_FFFF_FFFF { 16 } else { 10 };
-    let hex_x = text.left() + 6.0 + (off_digits as f32 + 2.0) * cw;
-    let ascii_x = hex_x + (PER_ROW as f32 * 3.0 + 2.0) * cw;
+    let off_digits = if len_all > 0xFF_FFFF_FFFF { 16 } else { 10 };
+    let cols: Vec<Cols> = panes
+        .iter()
+        .map(|p| {
+            let hex_x = p.left() + 6.0 + (off_digits as f32 + 2.0) * cw;
+            let ascii_x = hex_x + (PER_ROW as f32 * 3.0 + 2.0) * cw;
+            Cols {
+                left: p.left(),
+                hex_x,
+                ascii_x,
+                ascii: against.is_none() || ascii_x + PER_ROW as f32 * cw <= p.right(),
+            }
+        })
+        .collect();
     let last = len.saturating_sub(1);
-    // The byte under a point of the view.
+    // The byte under a point of the view, in either pane.
     let byte_at = |p: Pos2, top: u64| -> u64 {
+        let c = cols
+            .iter()
+            .rev()
+            .find(|c| p.x >= c.left)
+            .copied()
+            .unwrap_or(cols[0]);
         let row = top as i64 + ((p.y - text.top()) / rh).floor() as i64;
-        let col = if p.x >= ascii_x {
-            ((p.x - ascii_x) / cw) as u64
+        let col = if c.ascii && p.x >= c.ascii_x {
+            ((p.x - c.ascii_x) / cw) as u64
         } else {
-            ((p.x - hex_x) / (3.0 * cw)).max(0.0) as u64
+            ((p.x - c.hex_x) / (3.0 * cw)).max(0.0) as u64
         };
         (row.max(0) as u64 * PER_ROW + col.min(PER_ROW - 1)).min(last)
     };
@@ -228,8 +295,16 @@ pub fn show(ui: &mut Ui, doc: &mut Document, font_size: f32, take_focus: bool) -
     let v = ui.visuals().clone();
     painter.rect_filled(full, 0.0, v.extreme_bg_color);
     let start = doc.view.hex_top * PER_ROW;
-    let end = (start + n * PER_ROW).min(len);
-    let Some(bytes) = doc.buf.read(start..end) else {
+    let end = start + n * PER_ROW;
+    let mine = doc.buf.read(start..end.min(len));
+    let theirs = match &against {
+        Some(a) => a
+            .other
+            .get(start.min(other_len)..end.min(other_len), false)
+            .map(Some),
+        None => Some(None),
+    };
+    let (Some(bytes), Some(theirs)) = (mine, theirs) else {
         painter.text(
             text.center(),
             Align2::CENTER_CENTER,
@@ -241,70 +316,89 @@ pub fn show(ui: &mut Ui, doc: &mut Document, font_size: f32, take_focus: bool) -
             .request_repaint_after(std::time::Duration::from_millis(30));
         return notice;
     };
-    let (lo, hi) = (anchor.min(caret), anchor.max(caret));
-    let ranged = lo != hi;
-    let sel_bg = v.selection.bg_fill;
-    let caret_stroke = egui::Stroke::new(1.5, v.text_color());
-    for (i, chunk) in bytes.chunks(PER_ROW as usize).enumerate() {
-        let y = text.top() + i as f32 * rh;
-        let row_off = start + i as u64 * PER_ROW;
-        painter.text(
-            pos2(text.left() + 6.0, y),
-            Align2::LEFT_TOP,
-            format!("{row_off:0w$X}", w = off_digits),
-            font.clone(),
-            v.weak_text_color(),
-        );
-        let mut hex = String::with_capacity(PER_ROW as usize * 3);
-        let mut ascii = String::with_capacity(PER_ROW as usize);
-        for (j, &b) in chunk.iter().enumerate() {
-            let at = row_off + j as u64;
-            if (lo..=hi).contains(&at) {
-                let x = hex_x + j as f32 * 3.0 * cw;
-                // Selected neighbours join into one band across the gap between pairs.
-                let right = if ranged && at < hi && j + 1 < chunk.len() {
-                    x + 3.0 * cw
+    let rows = Rows {
+        font: &font,
+        cw,
+        rh,
+        top: text.top(),
+        start,
+        off_digits,
+        sel: (anchor.min(caret), anchor.max(caret), caret),
+    };
+    let dark = v.dark_mode;
+    let changed = [
+        role(
+            Color32::from_rgba_unmultiplied(230, 70, 70, if dark { 60 } else { 70 }),
+            Tone::Bad,
+            dark,
+        ),
+        role(
+            Color32::from_rgba_unmultiplied(70, 190, 90, if dark { 60 } else { 75 }),
+            Tone::Ok,
+            dark,
+        ),
+    ];
+    match &against {
+        None => rows.paint(&painter, &v, cols[0], &bytes, None, changed[0]),
+        Some(a) => {
+            let theirs = theirs.as_deref().unwrap_or(&[]);
+            for (i, pane) in panes.iter().enumerate() {
+                let p = ui.painter_at(*pane);
+                let (b, other) = if i == 0 {
+                    (&bytes[..], theirs)
                 } else {
-                    x + 2.0 * cw + 1.0
+                    (theirs, &bytes[..])
                 };
-                let hex_rect = Rect::from_min_max(pos2(x - 1.0, y), pos2(right, y + rh));
-                let ax = ascii_x + j as f32 * cw;
-                let ascii_rect = Rect::from_min_max(pos2(ax, y), pos2(ax + cw, y + rh));
-                painter.rect_filled(hex_rect, 2.0, sel_bg);
-                painter.rect_filled(ascii_rect, 2.0, sel_bg);
-                if ranged && at == caret {
-                    let pair =
-                        Rect::from_min_max(pos2(x - 1.0, y), pos2(x + 2.0 * cw + 1.0, y + rh));
-                    painter.rect_stroke(pair, 2.0, caret_stroke, egui::StrokeKind::Inside);
-                    painter.rect_stroke(ascii_rect, 2.0, caret_stroke, egui::StrokeKind::Inside);
-                }
+                rows.paint(&p, &v, cols[i], b, Some(other), changed[i]);
+                let size = bigtext::jobs::human_bytes(if i == 0 { len } else { other_len });
+                p.text(
+                    pos2(pane.left() + 6.0, pane.top() + 2.0),
+                    Align2::LEFT_TOP,
+                    format!("{}  {}  ({size})", ["A", "B"][i], a.names[i]),
+                    font.clone(),
+                    v.strong_text_color(),
+                );
             }
-            let _ = write!(hex, "{b:02X} ");
-            ascii.push(if (0x20..0x7F).contains(&b) {
-                b as char
-            } else {
-                '.'
-            });
+            let line = v.widgets.noninteractive.bg_stroke;
+            painter.hline(body.x_range(), body.top() + head - 2.0, line);
+            painter.vline(mid, body.y_range(), line);
         }
-        painter.text(
-            pos2(hex_x, y),
-            Align2::LEFT_TOP,
-            hex,
-            font.clone(),
-            v.text_color(),
-        );
-        painter.text(
-            pos2(ascii_x, y),
-            Align2::LEFT_TOP,
-            ascii,
-            font.clone(),
-            v.text_color(),
-        );
     }
 
-    // Scrollbar.
+    // Scrollbar, with a mark where each difference of a comparison is.
     painter.rect_filled(bar, 0.0, v.faint_bg_color);
     let track = bar.height();
+    if let Some(a) = against.as_ref().filter(|a| !a.ranges.is_empty()) {
+        let mark = role(
+            if dark {
+                Color32::from_rgb(220, 90, 90)
+            } else {
+                Color32::from_rgb(200, 50, 50)
+            },
+            Tone::Bad,
+            dark,
+        );
+        let h = track.max(1.0) as u64;
+        let per = len_all.max(1) as f64 / h as f64;
+        for y in 0..h {
+            let (lo, hi) = (
+                (y as f64 * per) as u64,
+                ((y + 1) as f64 * per).ceil() as u64,
+            );
+            let i = a.ranges.partition_point(|r| r.end <= lo);
+            if a.ranges.get(i).is_some_and(|r| r.start < hi.max(lo + 1)) {
+                let top = bar.top() + y as f32;
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(bar.left() + 2.0, top),
+                        pos2(bar.right() - 2.0, top + 2.0),
+                    ),
+                    0.0,
+                    mark,
+                );
+            }
+        }
+    }
     let thumb_h = (track * (n as f32 / total_rows as f32)).clamp(24.0_f32.min(track), track);
     let frac = doc.view.hex_top as f64 / total_rows.max(1) as f64;
     let ty = bar.top() + (track - thumb_h) * frac as f32;
@@ -327,6 +421,116 @@ pub fn show(ui: &mut Ui, doc: &mut Document, font_size: f32, take_focus: bool) -
         doc.view.hex_top = (f * total_rows.saturating_sub(1) as f64) as u64;
     }
     notice
+}
+
+/// What every pane's rows share.
+struct Rows<'a> {
+    font: &'a FontId,
+    cw: f32,
+    rh: f32,
+    /// Where the first row is drawn, and its offset.
+    top: f32,
+    start: u64,
+    off_digits: usize,
+    /// The selection, `lo..=hi`, and the caret.
+    sel: (u64, u64, u64),
+}
+
+impl Rows<'_> {
+    /// Paints `bytes`, the pane's file from `start` on. With `other`, the other file's bytes at
+    /// the same offsets, the bytes that differ from them (or that it does not have) get the
+    /// `changed` colour.
+    fn paint(
+        &self,
+        painter: &egui::Painter,
+        v: &egui::Visuals,
+        c: Cols,
+        bytes: &[u8],
+        other: Option<&[u8]>,
+        changed: Color32,
+    ) {
+        let (cw, rh) = (self.cw, self.rh);
+        let (lo, hi, caret) = self.sel;
+        let ranged = lo != hi;
+        let sel_bg = v.selection.bg_fill;
+        let caret_stroke = egui::Stroke::new(1.5, v.text_color());
+        for (i, chunk) in bytes.chunks(PER_ROW as usize).enumerate() {
+            let y = self.top + i as f32 * rh;
+            let row_off = self.start + i as u64 * PER_ROW;
+            painter.text(
+                pos2(c.left + 6.0, y),
+                Align2::LEFT_TOP,
+                format!("{row_off:0w$X}", w = self.off_digits),
+                self.font.clone(),
+                v.weak_text_color(),
+            );
+            let mut hex = String::with_capacity(PER_ROW as usize * 3);
+            let mut ascii = String::with_capacity(PER_ROW as usize);
+            for (j, &b) in chunk.iter().enumerate() {
+                let at = row_off + j as u64;
+                let x = c.hex_x + j as f32 * 3.0 * cw;
+                let ax = c.ascii_x + j as f32 * cw;
+                let ascii_rect = Rect::from_min_max(pos2(ax, y), pos2(ax + cw, y + rh));
+                let k = i * PER_ROW as usize + j;
+                if other.is_some_and(|o| o.get(k) != Some(&b)) {
+                    let pair =
+                        Rect::from_min_max(pos2(x - 1.0, y), pos2(x + 2.0 * cw + 1.0, y + rh));
+                    painter.rect_filled(pair, 2.0, changed);
+                    if c.ascii {
+                        painter.rect_filled(ascii_rect, 2.0, changed);
+                    }
+                }
+                if (lo..=hi).contains(&at) {
+                    // Selected neighbours join into one band across the gap between pairs.
+                    let right = if ranged && at < hi && j + 1 < chunk.len() {
+                        x + 3.0 * cw
+                    } else {
+                        x + 2.0 * cw + 1.0
+                    };
+                    let hex_rect = Rect::from_min_max(pos2(x - 1.0, y), pos2(right, y + rh));
+                    painter.rect_filled(hex_rect, 2.0, sel_bg);
+                    if c.ascii {
+                        painter.rect_filled(ascii_rect, 2.0, sel_bg);
+                    }
+                    if ranged && at == caret {
+                        let pair =
+                            Rect::from_min_max(pos2(x - 1.0, y), pos2(x + 2.0 * cw + 1.0, y + rh));
+                        painter.rect_stroke(pair, 2.0, caret_stroke, egui::StrokeKind::Inside);
+                        if c.ascii {
+                            painter.rect_stroke(
+                                ascii_rect,
+                                2.0,
+                                caret_stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    }
+                }
+                let _ = write!(hex, "{b:02X} ");
+                ascii.push(if (0x20..0x7F).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                });
+            }
+            painter.text(
+                pos2(c.hex_x, y),
+                Align2::LEFT_TOP,
+                hex,
+                self.font.clone(),
+                v.text_color(),
+            );
+            if c.ascii {
+                painter.text(
+                    pos2(c.ascii_x, y),
+                    Align2::LEFT_TOP,
+                    ascii,
+                    self.font.clone(),
+                    v.text_color(),
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

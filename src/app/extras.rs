@@ -275,7 +275,8 @@ pub(super) fn parse_file_opts(v: &str) -> Option<FileOpts> {
 /// The path a document's choices are remembered under (`None`: an archive's file, standard
 /// input).
 fn opts_key(d: &Document) -> Option<PathBuf> {
-    if d.member.is_some() || d.columnar_part || (d.temporary && d.unpacked_from.is_none()) {
+    if d.member.is_some() || d.columnar_part || d.raw || (d.temporary && d.unpacked_from.is_none())
+    {
         return None;
     }
     Some(PathBuf::from(file::display_path(
@@ -1211,7 +1212,9 @@ impl BigTextApp {
                 .docs
                 .iter()
                 // Standard input cannot be reopened; a Parquet file's part is reopened from it.
-                .filter(|d| (!d.temporary || d.unpacked_from.is_some()) && !d.columnar_part)
+                .filter(|d| {
+                    (!d.temporary || d.unpacked_from.is_some()) && !d.columnar_part && !d.raw
+                })
                 .filter_map(|d| {
                     Some(TabState {
                         path: PathBuf::from(file::display_path(
@@ -1300,7 +1303,7 @@ impl BigTextApp {
             pinned: self
                 .docs
                 .iter()
-                .filter(|d| d.pinned && !d.columnar_part)
+                .filter(|d| d.pinned && !d.columnar_part && !d.raw)
                 .filter_map(|d| {
                     Some(PathBuf::from(file::display_path(
                         d.unpacked_from.as_deref().or(d.path.as_deref())?,
@@ -1429,6 +1432,7 @@ impl BigTextApp {
     pub(super) fn compare_dialog(&mut self) {
         if !self.docs.get(self.active).is_some_and(|d| d.is_ready()) {
             // Nothing open to compare: two sides to fill instead.
+            self.compare_texts.bytes = false;
             self.compare_texts.open = true;
             return;
         }
@@ -1442,6 +1446,9 @@ impl BigTextApp {
 
     /// Next (or previous) difference of the comparison of the active document (F7, Shift+F7).
     pub(crate) fn step_diff(&mut self, forward: bool) {
+        if self.step_bin(forward) {
+            return;
+        }
         let Some(r) = &self.diff else {
             self.notify(
                 tr("Compare the file with another first (File → Compare with…).").into(),
@@ -1512,11 +1519,22 @@ impl BigTextApp {
     }
 
     pub(crate) fn start_diff(&mut self, other: PathBuf) {
+        // A file in the hex view, or a binary one, is compared byte by byte: its "lines" mean
+        // nothing.
+        if self
+            .docs
+            .get(self.active)
+            .is_some_and(|d| d.hex || d.looks_binary)
+        {
+            return self.start_bin_compare(other);
+        }
         self.start_diff_with(DiffOther::File(other));
     }
 
     /// Compares the active document, unsaved edits included, with `other`.
     pub(crate) fn start_diff_with(&mut self, other: DiffOther) {
+        // One comparison at a time: the panel and F7 belong to this one.
+        self.end_bin_compare(None);
         let Some(d) = self.docs.get(self.active) else {
             return;
         };

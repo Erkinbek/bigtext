@@ -5,6 +5,7 @@ pub mod ai_regex;
 pub mod ai_settings;
 pub mod alerts;
 pub mod archive;
+pub mod bin_compare;
 pub mod bookmarks;
 pub mod case_window;
 pub mod clipboard;
@@ -582,6 +583,10 @@ pub struct BigTextApp {
     pub fullscreen: bool,
     /// File → Compare two texts….
     pub compare_texts: compare_texts::CompareTexts,
+    /// File → Compare binary files…: the hex view beside another file, and the comparison
+    /// waiting for its document to open.
+    pub bin_compare: Option<bin_compare::BinCompare>,
+    pub bin_pending: Option<(u64, PathBuf)>,
     /// The window's place to save on exit (`window_place::track_window`).
     pub window_place: Option<window_place::WindowPlace>,
     /// The latest Go to this time in all tabs (older answers are dropped).
@@ -1111,6 +1116,8 @@ impl BigTextApp {
             fullscreen: false,
             window_place: None,
             compare_texts: Default::default(),
+            bin_compare: None,
+            bin_pending: None,
             align_seq: 0,
             link_seq: 0,
             link_job: None,
@@ -1453,10 +1460,19 @@ impl BigTextApp {
         let tx = self.tx.clone();
         let waker = self.waker.clone();
         let (progress, cancel) = (jobs::Progress::default(), CancelToken::new());
+        let mut raw = false;
         if let Some(d) = self.doc_mut(id) {
             d.unpacking = Some((progress.clone(), cancel.clone()));
+            raw = d.raw;
         }
         jobs::spawn("open", move || {
+            if raw {
+                // The bytes on disk, unpacked or not.
+                let result = open_worker(&path, forced, OpenMode::Auto);
+                let _ = tx.send(Msg::Opened { doc: id, result });
+                waker();
+                return;
+            }
             let (mut member, mut size) = (member, size);
             // An archive lists its files first; one file opens without asking.
             if let (None, Some(a)) = (&member, bigtext::decompress::detect_archive(&path)) {
@@ -2013,6 +2029,7 @@ impl BigTextApp {
                 r.cancel.cancel();
             }
         }
+        self.end_bin_compare(Some(id));
         d.cancel_jobs();
         d.watch_cancel.cancel();
         if let Some(j) = &d.save_job {
@@ -2120,6 +2137,41 @@ impl BigTextApp {
         if let Some(d) = self.docs.get_mut(self.active) {
             d.show_hex();
         }
+    }
+
+    /// Opens `path`'s bytes as they are on disk in the hex view, for a byte comparison: an
+    /// archive, a compressed or a Parquet file in a tab of its own, not unpacked.
+    pub(crate) fn open_path_raw(&mut self, path: PathBuf) {
+        let canon = std::path::absolute(&path).unwrap_or(path);
+        let unpacks = bigtext::decompress::detect_archive(&canon).is_some()
+            || bigtext::decompress::detect(&canon).is_some()
+            || bigtext::columnar::detect(&canon).is_some();
+        if !unpacks {
+            return self.open_path_hex(canon);
+        }
+        if let Some(i) = self
+            .docs
+            .iter()
+            .position(|d| d.raw && d.path.as_deref().is_some_and(|p| same_path(p, &canon)))
+        {
+            self.active = i;
+            return;
+        }
+        // Replace a pristine untitled tab, as opening a file does.
+        if self.docs.len() == 1
+            && self.docs[0].path.is_none()
+            && !self.docs[0].is_modified()
+            && self.docs[0].buf.is_empty()
+        {
+            self.docs.clear();
+        }
+        let id = self.alloc_id();
+        let mut d = Document::loading(id, canon.clone());
+        d.raw = true;
+        d.show_hex();
+        self.docs.push(d);
+        self.active = self.docs.len() - 1;
+        self.spawn_open(id, canon, None);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -2920,6 +2972,7 @@ impl eframe::App for BigTextApp {
         self.track_jumps();
         self.poll_messages();
         self.run_pending_diff();
+        self.run_pending_bin();
         self.sync_side_doc();
         self.handle_close_request(&ctx);
         fonts::refresh(&ctx, self.settings.font_path.as_deref());
@@ -3137,6 +3190,12 @@ impl eframe::App for BigTextApp {
                 .default_size(200.0)
                 .show(ui, |ui| self.diff_panel(ui));
         }
+        if self.bin_compare.is_some() {
+            egui::Panel::bottom("bin-compare")
+                .resizable(true)
+                .default_size(200.0)
+                .show(ui, |ui| self.bin_compare_panel(ui));
+        }
         if self.only_in.is_some() {
             egui::Panel::bottom("only-in")
                 .resizable(true)
@@ -3253,7 +3312,24 @@ impl eframe::App for BigTextApp {
             }
             if let Some(d) = self.docs.get_mut(self.active) {
                 if d.hex && d.is_ready() {
-                    hex_notice = hex_view::show(ui, d, *font_size, !modal_open);
+                    // In a byte comparison, the other file beside it.
+                    let cmp = self.bin_compare.as_ref().filter(|r| r.doc == d.id);
+                    let data = cmp.map(|r| r.data.lock().unwrap());
+                    let b_name = cmp.map(|r| {
+                        r.other
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    });
+                    let a_name = d.title.clone();
+                    let against = data.as_deref().and_then(|g| {
+                        Some(hex_view::Against {
+                            other: g.other.as_deref()?,
+                            ranges: &g.ranges,
+                            names: [&a_name, b_name.as_deref().unwrap_or("")],
+                        })
+                    });
+                    hex_notice = hex_view::show(ui, d, *font_size, !modal_open, against);
                 } else if d.table && d.is_ready() {
                     let mut env = table_view::TableEnv {
                         font_size,
@@ -3511,6 +3587,7 @@ impl eframe::App for BigTextApp {
         notify::hide();
         self.apply_update_on_exit();
         self.remove_compare_temps();
+        self.end_bin_compare(None);
         // Unpacked copies are deleted once nothing maps them any more.
         let temps: Vec<PathBuf> = self
             .docs

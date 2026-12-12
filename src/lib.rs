@@ -7,6 +7,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
 pub mod ai;
+pub mod bindiff;
 pub mod brackets;
 pub mod case;
 pub mod codec;

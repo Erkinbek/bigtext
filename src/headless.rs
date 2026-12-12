@@ -127,6 +127,15 @@ COMMAND --help (or -h) prints only that command's part of this help;
         of each line, --mask what RE matches (ids, durations); -q only says
         whether they differ. Exit code 0 when they are the same, 1 when they
         differ.
+  diff-bytes A B [-l] [--max N] [-o OUT]
+        Two files compared byte by byte at the same offsets, like cmp, of any
+        size (archives and compressed files as they are): how many places and
+        bytes differ, the first offset and the sizes. Bytes that differ fewer
+        than 8 equal bytes apart are one place, and a longer file's tail is
+        one. With -l, the places as CSV: offset, length and the first 16
+        bytes of A and of B as hex (empty where that file has ended), the
+        first N with --max. Exit code 0 when they are the same, 1 when they
+        differ.
   only-in A B [-w] [-i] [-t] [--mask RE] [--count] [-o OUT]
         The lines of A that occur nowhere in B, whatever their order, in A's
         order (files of any size); -w, -i, -t and --mask as for diff; --count
@@ -272,11 +281,11 @@ COMMAND --help (or -h) prints only that command's part of this help;
 
 -o OUT ending in .gz, .zst, .xz or .bz2 is written compressed.
 
-Exit codes: 0 done, 1 nothing found (for diff, only-in, jsondiff, diff-table
-and validate: the files differ, or there are problems), 2 error.
+Exit codes: 0 done, 1 nothing found (for diff, diff-bytes, only-in, jsondiff,
+diff-table and validate: the files differ, or there are problems), 2 error.
 ";
 
-const COMMANDS: [&str; 40] = [
+const COMMANDS: [&str; 41] = [
     "filter",
     "levels",
     "count",
@@ -303,6 +312,7 @@ const COMMANDS: [&str; 40] = [
     "query",
     "jsondiff",
     "diff",
+    "diff-bytes",
     "only-in",
     "diff-table",
     "transform",
@@ -2807,6 +2817,82 @@ fn cmd_diff(args: &[String], out: &mut dyn Write) -> Res<i32> {
     Ok(differ as i32)
 }
 
+fn cmd_diff_bytes(args: &[String], out: &mut dyn Write) -> Res<i32> {
+    let a = Args::parse(args, &["-l", "--list"], &["--max", "-o", "--output"])?;
+    let [fa, fb] = &a.rest[..] else {
+        return fail("needs A and B");
+    };
+    let max = match a.opt(&["--max"]) {
+        Some(n) => n
+            .parse::<u64>()
+            .map_err(|_| Fail(format!("--max needs a number, not {n}")))?,
+        None => u64::MAX,
+    };
+    // The bytes on disk: an archive or a compressed file is not unpacked.
+    let open = |p: &str| {
+        Source::open(Path::new(p), OpenMode::Auto)
+            .map_err(|e| Fail(format!("{}: {e}", display_path(Path::new(p)))))
+    };
+    let (sa, sb) = (open(fa)?, open(fb)?);
+    let cancel = CancelToken::new();
+    if !a.flag(&["-l", "--list"]) {
+        let s = crate::bindiff::compare(&sa, &sb, &cancel, None, |_| false)
+            .map_err(|_| Fail("could not read the files".into()))?;
+        if s.same() {
+            return Ok(0);
+        }
+        let first = s.first.unwrap_or(0);
+        write!(
+            out,
+            "{fa} and {fb} differ: {} place(s), {} byte(s); the first at offset {first} (0x{first:X})",
+            s.ranges, s.differing
+        )?;
+        if s.len_a != s.len_b {
+            write!(out, "; {fa} has {} bytes, {fb} {}", s.len_a, s.len_b)?;
+        }
+        writeln!(out)?;
+        return Ok(1);
+    }
+    let mut differ = false;
+    with_output(a.opt(&["-o", "--output"]), out, |w| {
+        writeln!(w, "offset,length,a,b")?;
+        let mut err = None;
+        let mut left = max;
+        let hex = |s: &Source, r: &std::ops::Range<u64>| -> io::Result<String> {
+            let end = (r.start + 16).min(r.end).min(s.len());
+            if r.start >= end {
+                return Ok(String::new());
+            }
+            Ok(crate::bindiff::hex_preview(&s.read(r.start..end)?, 16))
+        };
+        let r = crate::bindiff::compare(&sa, &sb, &cancel, None, |r| {
+            differ = true;
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            let line = hex(&sa, &r).and_then(|ha| {
+                let hb = hex(&sb, &r)?;
+                writeln!(w, "{},{},{ha},{hb}", r.start, r.end - r.start)
+            });
+            match line {
+                Ok(()) => true,
+                Err(e) => {
+                    err = Some(e);
+                    false
+                }
+            }
+        });
+        if let Some(e) = err {
+            return Err(e.into());
+        }
+        let s = r.map_err(|_| Fail("could not read the files".into()))?;
+        differ = !s.same();
+        Ok(())
+    })?;
+    Ok(differ as i32)
+}
+
 fn cmd_derive(args: &[String], out: &mut dyn Write) -> Res<i32> {
     let a = Args::parse(
         args,
@@ -3918,6 +4004,7 @@ fn run_command(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         "jsonl" | "query" => cmd_jsonl(rest, out),
         "jsondiff" => cmd_jsondiff(rest, out),
         "diff" => cmd_diff(rest, out),
+        "diff-bytes" => cmd_diff_bytes(rest, out),
         "only-in" => cmd_only_in(rest, out),
         "diff-table" => cmd_diff_table(rest, out),
         "transform" => cmd_transform(rest, out),
@@ -4492,6 +4579,45 @@ mod tests {
         );
         assert_eq!(run_args(&["diff-table", &a, &a, "--key", "id"]).0, 0);
         assert_eq!(run_args(&["diff-table", &a, &b]).0, 2);
+    }
+
+    #[test]
+    fn diff_bytes_compares_at_the_same_offsets() {
+        let d = tempfile::tempdir().unwrap();
+        let a = file(
+            &d,
+            "a.bin",
+            b"\x7FELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00",
+        );
+        let b = file(
+            &d,
+            "b.bin",
+            b"\x7FELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00\xAA\xBB",
+        );
+        let (code, out, err) = run_args(&["diff-bytes", &a, &b]);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert!(
+            out.contains("2 place(s), 3 byte(s); the first at offset 4 (0x4)"),
+            "{out}"
+        );
+        assert!(out.contains("has 18 bytes"), "{out}");
+        assert_eq!(
+            run_args(&["diff-bytes", "-l", &a, &b]).1,
+            "offset,length,a,b\n4,1,02,01\n18,2,,AA BB\n"
+        );
+        assert_eq!(
+            run_args(&["diff-bytes", &a, &b, "--list", "--max", "1"]).1,
+            "offset,length,a,b\n4,1,02,01\n"
+        );
+        // The same bytes: nothing printed, exit code 0; a .gz is compared as it is on disk.
+        assert_eq!(
+            run_args(&["diff-bytes", &a, &a]),
+            (0, String::new(), String::new())
+        );
+        let gz = file(&d, "a.gz", b"\x1F\x8B\x08\x00");
+        assert_eq!(run_args(&["diff-bytes", &gz, &gz]).0, 0);
+        assert_eq!(run_args(&["diff-bytes", &a]).0, 2);
+        assert_eq!(run_args(&["diff-bytes", &a, &b, "--max", "x"]).0, 2);
     }
 
     #[test]

@@ -49,6 +49,7 @@ bigtext-cli replace [-E] PATTERN REPLACEMENT FILE [--in-place [--bak]]   Replace
 bigtext-cli saved / filter --saved NAME [--settings FILE]     searches saved in the app
 bigtext-cli slice FILE --lines A-B | --bytes A-B | --from T --to T [--with-header]   a part, by binary search
 bigtext-cli diff A B [-w] [-i] [-t] [--mask RE] [-U N] [-q]    a unified diff
+bigtext-cli diff-bytes A B [-l] [--max N]                      byte by byte, like cmp (-l: the places as CSV)
 bigtext-cli only-in A B [-t] [--mask RE]                       lines of A nowhere in B
 bigtext-cli diff-table A B --on COL                            tables compared by key
 bigtext-cli sort [-r] [-n] [-i] [-u] FILE / uniq [-c] FILE     any size, through temp runs
@@ -109,7 +110,7 @@ lines from `LINE` on; `check` reads only each file's start and the evidence's by
 | --- | --- | --- |
 | 0 | Done: something was found, or the files are the same | all |
 | 1 | Nothing was found | `filter`, `grep`, `count`, `levels`, `extract`, `jsonl` / `query`, `values`, `gaps`, `traces` (no spans, or no such trace), `report` (no requests), `csv … where`, `head`, `tail`, `slice`, `replace`, `saved`, `sqldump tables` and `sqldump split` (no tables), `sqldump rows` (no rows), `split` (an empty file) |
-| 1 | The files differ, or the check found problems | `diff`, `only-in` (lines only in A), `jsondiff`, `diff-table`, `validate`, `case check` (a line not in place or not checked) |
+| 1 | The files differ, or the check found problems | `diff`, `diff-bytes`, `only-in` (lines only in A), `jsondiff`, `diff-table`, `validate`, `case check` (a line not in place or not checked) |
 | 2 | An error: a wrong option, a file that cannot be read or written; with several files, any of them; for `ask`, the provider's error | all |
 
 The commands that write a converted or reordered file (`convert`, `sort`, `uniq`, `transform`,

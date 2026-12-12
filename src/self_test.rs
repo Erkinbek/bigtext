@@ -13531,6 +13531,89 @@ r-2
             }),
         );
         s(
+            "compare binary files: two .gz files open as they are on disk, side by side in the hex view, and F7 goes through the differences",
+            Box::new(|app, c| {
+                if c.first() {
+                    // Gzip's magic, so that a plain open would unpack them.
+                    let mut a = vec![0x1F, 0x8B, 0x08, 0x00];
+                    a.extend((0u8..=255).cycle().take(4000));
+                    let mut b = a.clone();
+                    b[100] ^= 0xFF;
+                    b[101] ^= 0xFF;
+                    b.extend_from_slice(b"tail");
+                    let (pa, pb) = (c.file("bin-a.gz"), c.file("bin-b.gz"));
+                    if std::fs::write(&pa, &a)
+                        .and_then(|()| std::fs::write(&pb, &b))
+                        .is_err()
+                    {
+                        return Step::Fail("could not write the files".into());
+                    }
+                    let side = |p: PathBuf| crate::app::compare_texts::Side {
+                        text: String::new(),
+                        file: Some(p),
+                    };
+                    app.diff = None;
+                    app.compare_texts.bytes = true;
+                    app.compare_texts.sides = [side(pa), side(pb)];
+                    app.start_compare_bytes();
+                    return Step::Wait;
+                }
+                let waited = c.waited() > Duration::from_secs(5);
+                let wait = |what: String| {
+                    if waited {
+                        Step::Fail(what)
+                    } else {
+                        Step::Wait
+                    }
+                };
+                let Some(r) = &app.bin_compare else {
+                    return wait("no comparison".into());
+                };
+                let (done, ranges, other, summary) = {
+                    let g = r.data.lock().unwrap();
+                    (g.done, g.ranges.clone(), g.other.is_some(), g.summary.clone())
+                };
+                if !done || !other || !doc(app).is_ready() {
+                    return wait(format!("done {done}, B open {other}"));
+                }
+                let d = doc(app);
+                let (raw, hex, len, title) = (d.raw, d.hex, d.buf.len(), d.title.clone());
+                // F7 to the first difference, again to B's tail past A's end, Shift+F7 back.
+                app.step_bin(true);
+                let first = doc(app).view.caret;
+                app.step_bin(true);
+                let (tail, top) = (doc(app).view.caret, doc(app).view.hex_top);
+                app.step_bin(false);
+                let back = doc(app).view.caret;
+                let counts = summary.map(|s| (s.ranges, s.differing));
+                check(
+                    raw && hex
+                        && len == 4004
+                        && title == "bin-a.gz"
+                        && ranges == [100..102, 4004..4008]
+                        && counts == Some((2, 6))
+                        && (first, tail, top, back) == (100, 4003, 246, 100),
+                    format!(
+                        "raw {raw}, hex {hex}, {len} bytes, {title:?}, {ranges:?}, {counts:?}, carets {first} {tail} {back}, top {top}"
+                    ),
+                )
+            }),
+        );
+        s(
+            "screenshot: binary files compared",
+            shot_step("selftest-bin-compare.png"),
+        );
+        s(
+            "compare binary files: closing the tab ends the comparison",
+            Box::new(|app, _c| {
+                let id = doc(app).id;
+                app.close_tab(id, true);
+                let ended = app.bin_compare.is_none();
+                let gone = !app.docs.iter().any(|d| d.id == id);
+                check(ended && gone, format!("ended {ended}, tab closed {gone}"))
+            }),
+        );
+        s(
             "window place: the size the next start opens with, and a position on a screen there is",
             Box::new(|app, _c| {
                 let Some(ctx) = app.test_ctx() else {

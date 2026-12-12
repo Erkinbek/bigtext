@@ -381,6 +381,15 @@ keyboard shortcuts.
   fills the second side starts the comparison: side A opens as a tab with B beside it, as
   above. Pasted texts are temporary files, deleted on exit. File → Compare with… with no file
   open opens it too.
+- **Compare binary files** (File → Compare binary files…): two files compared byte by byte at
+  the same offsets, as `cmp` does, of any size. They open side by side in the hex view and
+  scroll together; the bytes that differ are marked on both sides and on the scroll bar, and
+  F7 / Shift+F7 go through the differences. A panel below lists them (offset, length, the first
+  bytes of A and of B) with how many places and bytes differ and whether the sizes do. Bytes that
+  differ fewer than 8 equal bytes apart are one difference, and a longer file's tail is one.
+  Archives and compressed files are compared as they are on disk, not unpacked. The Compare two
+  texts window switches to it when a file opened on a side looks binary, and File → Compare
+  with… does it for a file in the hex view. `bigtext-cli diff-bytes A B [-l]`.
 - **Lines only in this file…** (Search): the lines of one open file that occur nowhere in another,
   whatever their order, listed below the text with jumps, Save lines… and Copy lines; ignore
   timestamps and mask ids to compare two runs of a job. Works on files of any size (the other

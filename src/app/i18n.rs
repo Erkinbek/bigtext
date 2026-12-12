@@ -261,6 +261,7 @@ mod tests {
         "app" / "columnar_window.rs",
         "app" / "compare_logs.rs",
         "app" / "compare_texts.rs",
+        "app" / "bin_compare.rs",
         "app" / "share.rs",
         "app" / "sql_dump.rs",
         "app" / "pivot.rs",

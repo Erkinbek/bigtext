@@ -1,6 +1,10 @@
 //! File → Compare two texts… (issue #33): two sides, each a pasted or typed text or a file.
 //! Compare opens side A as a tab with B beside it, in the comparison File → Compare with… makes
 //! (F7 / Shift+F7, Save as .diff…). A pasted text goes into a temporary file, deleted on exit.
+//!
+//! Set to compare bytes (File → Compare binary files…, or by itself when a file opened on a
+//! side looks binary), each side is a file, and they open in the hex view side by side
+//! ([`super::bin_compare`]).
 
 use std::path::PathBuf;
 
@@ -24,6 +28,15 @@ impl Side {
     pub fn filled(&self) -> bool {
         self.file.is_some() || !self.text.is_empty()
     }
+
+    /// Filled for this kind of comparison: comparing bytes takes files.
+    fn ready(&self, bytes: bool) -> bool {
+        if bytes {
+            self.file.is_some()
+        } else {
+            self.filled()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -37,6 +50,8 @@ pub struct CompareTexts {
     last_tab: Option<u64>,
     /// The ids of the two text boxes (the Paste buttons focus them; so does the self-test).
     pub ids: Option<[egui::Id; 2]>,
+    /// Compare the bytes of two files, in the hex view, instead of their lines.
+    pub bytes: bool,
 }
 
 impl BigTextApp {
@@ -49,12 +64,25 @@ impl BigTextApp {
         let mut pick = None;
         let mut paste = None;
         let pasted = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
-        egui::Window::new(tr("Compare two texts"))
+        let bytes = self.compare_texts.bytes;
+        let title = if bytes {
+            tr("Compare binary files")
+        } else {
+            tr("Compare two texts")
+        };
+        egui::Window::new(title)
+            .id(egui::Id::new("compare-texts-window"))
             .open(&mut open)
             .collapsible(false)
             .default_width(820.0)
             .show(ctx, |ui| {
-                ui.label(tr("Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences."));
+                ui.label(if bytes {
+                    tr("Open a file on each side. They open side by side in the hex view with the differing bytes marked, and F7 / Shift+F7 go through the differences.")
+                } else {
+                    tr("Paste or type a text on each side, or open a file. They open side by side, and F7 / Shift+F7 go through the differences.")
+                });
+                ui.checkbox(&mut self.compare_texts.bytes, tr("Compare the bytes (hex view)"))
+                    .on_hover_text(tr("Byte by byte at the same offsets, for programs, images, archives and other binary files"));
                 ui.add_space(4.0);
                 let ids = [ui.make_persistent_id("compare-a"), ui.make_persistent_id("compare-b")];
                 self.compare_texts.ids = Some(ids);
@@ -66,10 +94,11 @@ impl BigTextApp {
                             if ui.button(tr("Open…")).clicked() {
                                 pick = Some(i);
                             }
-                            if ui
-                                .button(tr("Paste"))
-                                .on_hover_text(tr("Put the text on the clipboard on this side"))
-                                .clicked()
+                            if !bytes
+                                && ui
+                                    .button(tr("Paste"))
+                                    .on_hover_text(tr("Put the text on the clipboard on this side"))
+                                    .clicked()
                             {
                                 paste = Some(i);
                             }
@@ -79,6 +108,8 @@ impl BigTextApp {
                         });
                         if let Some(f) = &side.file {
                             ui.label(file::display_path(f));
+                        } else if bytes {
+                            ui.weak(tr("No file yet"));
                         } else if side.text.len() > SHOWN_MAX {
                             let lines = side.text.matches('\n').count() + 1;
                             ui.label(trf(
@@ -115,10 +146,15 @@ impl BigTextApp {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
                 ui.add_space(4.0);
-                let both = self.compare_texts.sides.iter().all(Side::filled);
+                let bytes = self.compare_texts.bytes;
+                let both = self.compare_texts.sides.iter().all(|s| s.ready(bytes));
                 let b = ui
                     .add_enabled(both, egui::Button::new(tr("Compare")))
-                    .on_disabled_hover_text(tr("Fill in both sides first."));
+                    .on_disabled_hover_text(if bytes {
+                        tr("Open a file on each side first.")
+                    } else {
+                        tr("Fill in both sides first.")
+                    });
                 start |= b.clicked();
             });
         if let Some(i) = pick {
@@ -126,14 +162,34 @@ impl BigTextApp {
                 .set_title(tr("Open…"))
                 .pick_file()
             {
+                // Lines of a binary file make no sense: its bytes are compared instead.
+                self.compare_texts.bytes |= super::bin_compare::looks_binary(&f);
                 self.compare_texts.sides[i].file = Some(f);
                 start = true;
             }
         }
         self.compare_texts.open &= open;
-        if start && self.compare_texts.sides.iter().all(Side::filled) {
-            self.start_compare_texts();
+        let bytes = self.compare_texts.bytes;
+        if start && self.compare_texts.sides.iter().all(|s| s.ready(bytes)) {
+            if bytes {
+                self.start_compare_bytes();
+            } else {
+                self.start_compare_texts();
+            }
         }
+    }
+
+    /// Opens side A's file in the hex view and compares its bytes with side B's, beside it.
+    pub(crate) fn start_compare_bytes(&mut self) {
+        let [Some(a), Some(b)] = self.compare_texts.sides.each_ref().map(|s| s.file.clone()) else {
+            return;
+        };
+        self.open_path_raw(a);
+        let Some(d) = self.docs.get(self.active) else {
+            return;
+        };
+        self.bin_pending = Some((d.id, b));
+        self.compare_texts.open = false;
     }
 
     /// Opens side A as a tab and compares it with side B, beside it.
@@ -220,6 +276,20 @@ impl BigTextApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparing_bytes_takes_a_file_on_each_side() {
+        let text = Side {
+            text: "x".into(),
+            file: None,
+        };
+        assert!(text.ready(false) && !text.ready(true));
+        let f = Side {
+            text: String::new(),
+            file: Some("a.bin".into()),
+        };
+        assert!(f.ready(true) && f.ready(false));
+    }
 
     #[test]
     fn a_side_is_filled_by_a_file_or_a_text() {

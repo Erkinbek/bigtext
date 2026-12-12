@@ -40,6 +40,7 @@ pub enum Cmd {
     SplitFile,
     Compare,
     CompareTexts,
+    CompareBytes,
     CompareSideBySide,
     Properties,
     ColumnarInfo,
@@ -223,7 +224,7 @@ impl Cmd {
         Cmd::UnfoldAll,
     ];
 
-    pub const ALL: [Cmd; 149] = [
+    pub const ALL: [Cmd; 150] = [
         Cmd::New,
         Cmd::Open,
         Cmd::OpenHex,
@@ -247,6 +248,7 @@ impl Cmd {
         Cmd::SplitFile,
         Cmd::Compare,
         Cmd::CompareTexts,
+        Cmd::CompareBytes,
         Cmd::CompareSideBySide,
         Cmd::Properties,
         Cmd::ColumnarInfo,
@@ -441,6 +443,7 @@ impl Cmd {
             Cmd::SplitFile => "Split file…",
             Cmd::Compare => "Compare with…",
             Cmd::CompareTexts => "Compare two texts…",
+            Cmd::CompareBytes => "Compare binary files…",
             Cmd::CompareSideBySide => "Compare side by side",
             Cmd::Properties => "Properties…",
             Cmd::ColumnarInfo => "Parquet / Arrow file info…",
@@ -603,6 +606,7 @@ impl Cmd {
             | Cmd::SplitFile
             | Cmd::Compare
             | Cmd::CompareTexts
+            | Cmd::CompareBytes
             | Cmd::CompareSaved
             | Cmd::CompareBackup
             | Cmd::ApplyPatch
@@ -967,7 +971,11 @@ impl BigTextApp {
             Cmd::ShareSafely => self.open_share(),
             Cmd::SplitFile => self.open_split(),
             Cmd::Compare => self.compare_dialog(),
-            Cmd::CompareTexts => self.compare_texts.open = true,
+            Cmd::CompareTexts => {
+                self.compare_texts.bytes = false;
+                self.compare_texts.open = true;
+            }
+            Cmd::CompareBytes => self.compare_bytes_dialog(),
             Cmd::CompareSaved => self.start_diff_with(super::extras::DiffOther::Saved),
             Cmd::ApplyPatch => self.apply_patch_dialog(),
             Cmd::ColumnEditor => self.open_column_editor(),
@@ -1409,7 +1417,7 @@ impl BigTextApp {
             Cmd::Undo => d.is_some_and(|d| !d.undo.is_empty()),
             Cmd::CloseFolder => self.folder.root.is_some(),
             Cmd::NavBack => !self.nav.back.is_empty(),
-            Cmd::NextDiff | Cmd::PrevDiff => self.diff.is_some(),
+            Cmd::NextDiff | Cmd::PrevDiff => self.diff.is_some() || self.bin_compare.is_some(),
             Cmd::CompareSaved => {
                 d.is_some_and(|d| d.path.is_some() && d.is_ready() && d.is_modified())
             }
@@ -1588,6 +1596,7 @@ impl BigTextApp {
                     Cmd::SplitFile,
                     Cmd::Compare,
                     Cmd::CompareTexts,
+                    Cmd::CompareBytes,
                 ] {
                     run = run.or(self.item(ui, c));
                 }

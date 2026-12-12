@@ -210,7 +210,7 @@ impl BigTextApp {
             ..Default::default()
         };
         for (i, d) in self.docs.iter().enumerate() {
-            if (d.temporary && d.unpacked_from.is_none()) || d.columnar_part {
+            if (d.temporary && d.unpacked_from.is_none()) || d.columnar_part || d.raw {
                 continue;
             }
             let Some(path) = d.unpacked_from.as_deref().or(d.path.as_deref()) else {

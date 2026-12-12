@@ -2025,4 +2025,16 @@ pub static TEXTS: &[[&str; 3]] = &[
     ["{n} lines, {size}", "строк: {n}, {size}", "{n} ta satr, {size}"],
     ["Paste or type the text here", "Вставьте или введите текст сюда", "Matnni shu yerga qo'ying yoki yozing"],
     ["Fill in both sides first.", "Сначала заполните обе стороны.", "Avval ikkala tomonni to'ldiring."],
+    // File → Compare binary files….
+    ["Compare binary files…", "Сравнить двоичные файлы…", "Binar fayllarni taqqoslash…"],
+    ["Compare binary files", "Сравнение двоичных файлов", "Binar fayllarni taqqoslash"],
+    ["Open a file on each side. They open side by side in the hex view with the differing bytes marked, and F7 / Shift+F7 go through the differences.", "Откройте файл с каждой стороны. Они откроются бок о бок в шестнадцатеричном виде с отмеченными различающимися байтами, а F7 / Shift+F7 переходят по отличиям.", "Har bir tomonda fayl oching. Ular hex ko'rinishda yonma-yon ochiladi, farqli baytlar belgilanadi, F7 / Shift+F7 esa farqlar bo'ylab o'tadi."],
+    ["Compare the bytes (hex view)", "Сравнивать байты (шестнадцатеричный вид)", "Baytlarni taqqoslash (hex ko'rinish)"],
+    ["Byte by byte at the same offsets, for programs, images, archives and other binary files", "Байт за байтом по одинаковым смещениям: для программ, изображений, архивов и других двоичных файлов", "Bir xil siljishlardagi baytlar birma-bir: dasturlar, rasmlar, arxivlar va boshqa binar fayllar uchun"],
+    ["No file yet", "Файл не выбран", "Fayl tanlanmagan"],
+    ["Open a file on each side first.", "Сначала откройте файл с каждой стороны.", "Avval har bir tomonda fayl oching."],
+    ["Bytes compared with {file}", "Байты сравниваются с {file}", "Baytlar {file} bilan taqqoslanmoqda"],
+    ["{n} difference(s), {size} in all ({secs}s)", "различий: {n}, всего {size} (за {secs} с)", "{n} ta farq, jami {size} ({secs} s)"],
+    ["The sizes differ: A {a} bytes, B {b} bytes", "Размеры различаются: A — {a} байт, B — {b} байт", "Hajmlar farq qiladi: A {a} bayt, B {b} bayt"],
+    ["Go to these bytes", "Перейти к этим байтам", "Shu baytlarga o'tish"],
 ];

@@ -244,6 +244,9 @@ pub struct Document {
     /// Some columns of it, or it as JSON Lines (opened from File → Parquet / Arrow file info…):
     /// not reopened by the session, and its choices are not remembered under the file's name.
     pub columnar_part: bool,
+    /// The file's bytes as they are on disk, for a byte comparison: an archive, a compressed
+    /// or a Parquet file is not unpacked. Not reopened by the session either.
+    pub raw: bool,
     /// The file of the archive `unpacked_from` this is a copy of.
     pub member: Option<String>,
     /// `path` is a temporary copy (unpacked archive, standard input): Save means Save As, and
@@ -470,6 +473,7 @@ impl Document {
             unpacked_from: None,
             columnar: None,
             columnar_part: false,
+            raw: false,
             member: None,
             temporary: false,
             remote_ssh: None,

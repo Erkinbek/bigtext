@@ -3,6 +3,20 @@
 All notable changes to BigText. Each release on
 [GitHub](https://github.com/Erkinbek/bigtext/releases) has the full notes and the downloads.
 
+## Unreleased
+
+### Added
+
+- **Compare binary files** (#33, File → Compare binary files…): two files compared byte by byte
+  at the same offsets, of any size, side by side in the hex view. They scroll together, the
+  bytes that differ are marked on both sides and on the scroll bar, F7 / Shift+F7 go through
+  the differences, and a panel lists them with their offsets, lengths and first bytes, how many
+  places and bytes differ, and whether the sizes do. Archives and compressed files are compared
+  as they are on disk. The Compare two texts window switches to it when a file opened on a side
+  looks binary, and File → Compare with… does it for a file in the hex view or a binary one;
+  before, that compared their "lines". In scripts: `bigtext-cli diff-bytes A B` (`-l` lists the
+  places as CSV).
+
 ## 0.24.0 — 2026-12-12
 
 ### Added
