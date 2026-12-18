@@ -633,59 +633,86 @@ impl BigTextApp {
         } else {
             tr("Find")
         };
-        // A window of its own (a viewport), so it can be moved past the edges of BigText's
-        // window; where the backend has only one window, egui shows it as an `egui::Window`.
-        let id = egui::ViewportId::from_hash_of("search_window");
-        if self.search.focus_find {
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
-        }
-        let size = self.search.window_size.unwrap_or(egui::vec2(640.0, 260.0));
-        let builder = egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size(size)
-            .with_resizable(false)
-            .with_minimize_button(false)
-            .with_maximize_button(false);
-        ctx.show_viewport_immediate(id, builder, |ui, _class| {
-            if ui.input(|i| i.viewport().close_requested()) {
-                open = false;
-            }
-            // The keys of the search work in this window too.
-            self.search_shortcuts(ui.ctx());
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
-                let content = ui.vertical(|ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(WINDOW_FIELDS_WIDTH);
-                            self.search_window_fields(ui, &mut act);
-                        });
-                        ui.add_space(10.0);
-                        ui.vertical(|ui| self.search_window_buttons(ui, &mut act));
-                    });
-                    if !self.search.status.is_empty() {
-                        ui.separator();
-                        ui.label(&self.search.status);
-                    }
-                    self.regex_error(ui, codec);
+        if ctx.embed_viewports() {
+            // One window only (the self-test, the tour and the demo, which drive and capture
+            // BigText's window): the find window is drawn inside it, at its top right.
+            let area = ctx.content_rect();
+            egui::Window::new(title)
+                .id(egui::Id::new("search_window"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_pos(egui::pos2(area.right() - 720.0, area.top() + 90.0).max(area.min))
+                .show(ctx, |ui| {
+                    self.search_window_body(ui, codec, &mut act);
                 });
-                // The window takes the size of what it shows (the replace field, a status).
-                let used = content.response.rect.max.to_vec2() + egui::vec2(8.0, 8.0);
-                if self
-                    .search
-                    .window_size
-                    .is_none_or(|s| (s - used).length() > 0.5)
-                {
-                    self.search.window_size = Some(used);
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::InnerSize(used));
+        } else {
+            // A window of its own (a viewport), so it can be moved past the edges of BigText's
+            // window.
+            let id = egui::ViewportId::from_hash_of("search_window");
+            if self.search.focus_find {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+            }
+            let size = self.search.window_size.unwrap_or(egui::vec2(640.0, 260.0));
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size(size)
+                .with_resizable(false)
+                .with_minimize_button(false)
+                .with_maximize_button(false);
+            ctx.show_viewport_immediate(id, builder, |ui, _class| {
+                if ui.input(|i| i.viewport().close_requested()) {
+                    open = false;
                 }
+                // The keys of the search work in this window too.
+                self.search_shortcuts(ui.ctx());
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let content = self.search_window_body(ui, codec, &mut act);
+                    // The window takes the size of what it shows (the replace field, a status).
+                    let used = content.max.to_vec2() + egui::vec2(8.0, 8.0);
+                    if self
+                        .search
+                        .window_size
+                        .is_none_or(|s| (s - used).length() > 0.5)
+                    {
+                        self.search.window_size = Some(used);
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::InnerSize(used));
+                    }
+                });
             });
-        });
+        }
         if !open {
             act.close = true;
         }
         self.run_search_actions(act);
+    }
+
+    /// What the find window shows; returns the rectangle it took.
+    fn search_window_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        codec: Codec,
+        act: &mut SearchActions,
+    ) -> egui::Rect {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
+        ui.vertical(|ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(WINDOW_FIELDS_WIDTH);
+                    self.search_window_fields(ui, act);
+                });
+                ui.add_space(10.0);
+                ui.vertical(|ui| self.search_window_buttons(ui, act));
+            });
+            if !self.search.status.is_empty() {
+                ui.separator();
+                ui.label(&self.search.status);
+            }
+            self.regex_error(ui, codec);
+        })
+        .response
+        .rect
     }
 
     /// Ctrl+F, Ctrl+H, F3, Shift+F3 and Ctrl+Shift+F while the find window has the keyboard.
