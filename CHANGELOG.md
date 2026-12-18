@@ -11,9 +11,10 @@ All notable changes to BigText. Each release on
   fields one under another, every option a named checkbox (Case sensitive, Whole word, Regular
   expression, Dot matches newline, In selection; for the filter, Lines without a match, By
   fields, Time range), and the buttons in a column on the right, with Find next as the default.
-  It can be moved and doesn't push the text down. Ctrl+F opens it without the replace field,
-  Ctrl+H with it. **View → Compact find bar** brings back the row over the text; every
-  feature and shortcut works the same in both.
+  It is a window of its own, so it can be moved past BigText's edges or to another screen,
+  and it doesn't push the text down; F3, Ctrl+F, Ctrl+H and Ctrl+Shift+F work in it too.
+  Ctrl+F opens it without the replace field, Ctrl+H with it. **View → Compact find bar**
+  brings back the row over the text; every feature and shortcut works the same in both.
 
 ## 0.26.0 — 2026-12-16
 

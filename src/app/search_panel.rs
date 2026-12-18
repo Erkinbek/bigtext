@@ -24,6 +24,9 @@ pub const HISTORY_MAX: usize = 30;
 /// The find window: the column of fields and options, and the column of buttons.
 const WINDOW_FIELDS_WIDTH: f32 = 470.0;
 const WINDOW_BUTTON_WIDTH: f32 = 132.0;
+/// The find and replace fields of the window: taller than egui's, like a dialog's.
+const WINDOW_FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(6, 6);
+const WINDOW_FIELD_HEIGHT: f32 = 28.0;
 /// The tip of the "by fields" option of the bar and the window.
 const FIELDS_TIP: &str = "Filter by fields: JSON Lines, logfmt (key=value), or the columns of web server and syslog logs. .status >= 500 and (.method = POST or .time >= 10:00); also ==, !=, <, in (a, b), contains, ~ regex, exists, missing, not";
 
@@ -105,6 +108,8 @@ pub struct SearchUi {
     pub send_buttons: [Option<egui::Rect>; 2],
     pub send_items: Vec<(SendTo, egui::Rect)>,
     compiled: Option<(Query, Codec, Result<Arc<Matcher>, String>)>,
+    /// The inner size the find window was last given (it follows what it shows).
+    window_size: Option<egui::Vec2>,
 }
 
 impl SearchUi {
@@ -513,7 +518,7 @@ impl BigTextApp {
         let mut act = SearchActions::default();
         ui.horizontal(|ui| {
             ui.label(tr("Find"));
-            self.find_field(ui, 320.0, &mut act);
+            self.find_field(ui, 320.0, None, &mut act);
             if let Some((text, tip)) = self.match_counter() {
                 ui.label(RichText::new(text).monospace().weak())
                     .on_hover_text(tip);
@@ -599,7 +604,7 @@ impl BigTextApp {
         if self.search.replace_open {
             ui.horizontal(|ui| {
                 ui.label(tr("Replace"));
-                self.replace_field(ui, 320.0, &mut act);
+                self.replace_field(ui, 320.0, None, &mut act);
                 if ui.button(tr("Replace")).clicked() {
                     act.replace = true;
                 }
@@ -628,32 +633,73 @@ impl BigTextApp {
         } else {
             tr("Find")
         };
-        let area = ctx.content_rect();
-        egui::Window::new(title)
-            .id(egui::Id::new("search_window"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos(egui::pos2(area.right() - 720.0, area.top() + 90.0).max(area.min))
-            .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(WINDOW_FIELDS_WIDTH);
-                        self.search_window_fields(ui, &mut act);
+        // A window of its own (a viewport), so it can be moved past the edges of BigText's
+        // window; where the backend has only one window, egui shows it as an `egui::Window`.
+        let id = egui::ViewportId::from_hash_of("search_window");
+        if self.search.focus_find {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+        }
+        let size = self.search.window_size.unwrap_or(egui::vec2(640.0, 260.0));
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(size)
+            .with_resizable(false)
+            .with_minimize_button(false)
+            .with_maximize_button(false);
+        ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                open = false;
+            }
+            // The keys of the search work in this window too.
+            self.search_shortcuts(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
+                let content = ui.vertical(|ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(WINDOW_FIELDS_WIDTH);
+                            self.search_window_fields(ui, &mut act);
+                        });
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| self.search_window_buttons(ui, &mut act));
                     });
-                    ui.add_space(12.0);
-                    ui.vertical(|ui| self.search_window_buttons(ui, &mut act));
+                    if !self.search.status.is_empty() {
+                        ui.separator();
+                        ui.label(&self.search.status);
+                    }
+                    self.regex_error(ui, codec);
                 });
-                if !self.search.status.is_empty() {
-                    ui.separator();
-                    ui.label(&self.search.status);
+                // The window takes the size of what it shows (the replace field, a status).
+                let used = content.response.rect.max.to_vec2() + egui::vec2(8.0, 8.0);
+                if self
+                    .search
+                    .window_size
+                    .is_none_or(|s| (s - used).length() > 0.5)
+                {
+                    self.search.window_size = Some(used);
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::InnerSize(used));
                 }
-                self.regex_error(ui, codec);
             });
+        });
         if !open {
             act.close = true;
         }
         self.run_search_actions(act);
+    }
+
+    /// Ctrl+F, Ctrl+H, F3, Shift+F3 and Ctrl+Shift+F while the find window has the keyboard.
+    fn search_shortcuts(&mut self, ctx: &egui::Context) {
+        use super::commands::Cmd;
+        for (cmd, k) in self.keymap.bound() {
+            if matches!(
+                cmd,
+                Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::Filter
+            ) && ctx.input_mut(|i| i.consume_shortcut(&k))
+            {
+                self.run(ctx, cmd);
+            }
+        }
     }
 
     fn search_window_fields(&mut self, ui: &mut egui::Ui, act: &mut SearchActions) {
@@ -669,7 +715,9 @@ impl BigTextApp {
         // Room for the three buttons right of the field.
         let width = (ui.available_width() - 96.0).max(160.0);
         ui.horizontal(|ui| {
-            self.find_field(ui, width, act);
+            // The buttons beside the field are as tall as it.
+            ui.spacing_mut().interact_size.y = WINDOW_FIELD_HEIGHT;
+            self.find_field(ui, width, Some(WINDOW_FIELD_MARGIN), act);
             self.history_button(ui);
             ui.menu_button("★", |ui| self.saved_menu(ui))
                 .response
@@ -677,11 +725,10 @@ impl BigTextApp {
             self.ai_button(ui);
         });
         if self.search.replace_open {
-            ui.add_space(4.0);
             ui.label(tr("Replace with"));
-            self.replace_field(ui, width, act);
+            self.replace_field(ui, width, Some(WINDOW_FIELD_MARGIN), act);
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         ui.horizontal_top(|ui| {
             let column = (ui.available_width() - 16.0) / 2.0;
             ui.vertical(|ui| {
@@ -730,7 +777,7 @@ impl BigTextApp {
     }
 
     fn search_window_buttons(&mut self, ui: &mut egui::Ui, act: &mut SearchActions) {
-        let size = [WINDOW_BUTTON_WIDTH, 24.0];
+        let size = [WINDOW_BUTTON_WIDTH, 22.0];
         let button = |ui: &mut egui::Ui, text: &str| ui.add_sized(size, egui::Button::new(text));
         // The default button: what Enter in the field does.
         let selection = ui.visuals().selection;
@@ -756,7 +803,7 @@ impl BigTextApp {
             act.cancel = true;
         }
         if self.search.replace_open {
-            ui.add_space(8.0);
+            ui.add_space(5.0);
             if button(ui, tr("Replace")).clicked() {
                 act.replace = true;
             }
@@ -767,7 +814,7 @@ impl BigTextApp {
                 act.preview = true;
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(5.0);
         if button(ui, tr("Filter"))
             .on_hover_text(tr("Show only the lines with a match (Ctrl+Shift+F)"))
             .clicked()
@@ -786,13 +833,22 @@ impl BigTextApp {
 
     /// The pattern field of the bar and the window: Ctrl+F selects the pattern, Enter and
     /// Shift+Enter find the next and previous match, Esc closes, Up/Down step through the history.
-    fn find_field(&mut self, ui: &mut egui::Ui, width: f32, act: &mut SearchActions) {
-        let r = ui.add(
-            TextEdit::singleline(&mut self.search.query.pattern)
-                .desired_width(width)
-                .hint_text(tr("text or regex"))
-                .font(egui::TextStyle::Monospace),
-        );
+    /// `margin`: the window's taller field (`None`: egui's own, in the compact bar).
+    fn find_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        margin: Option<egui::Margin>,
+        act: &mut SearchActions,
+    ) {
+        let mut field = TextEdit::singleline(&mut self.search.query.pattern)
+            .desired_width(width)
+            .hint_text(tr("text or regex"))
+            .font(egui::TextStyle::Monospace);
+        if let Some(m) = margin {
+            field = field.margin(m);
+        }
+        let r = ui.add(field);
         if self.search.focus_find {
             // Ctrl+F selects the pattern (the old one, or the selection just put there), so
             // typing replaces it.
@@ -820,13 +876,21 @@ impl BigTextApp {
         }
     }
 
-    fn replace_field(&mut self, ui: &mut egui::Ui, width: f32, act: &mut SearchActions) {
-        let r = ui.add(
-            TextEdit::singleline(&mut self.search.replace_with)
-                .desired_width(width)
-                .hint_text("$1, ${name}, \\n, \\t")
-                .font(egui::TextStyle::Monospace),
-        );
+    fn replace_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        margin: Option<egui::Margin>,
+        act: &mut SearchActions,
+    ) {
+        let mut field = TextEdit::singleline(&mut self.search.replace_with)
+            .desired_width(width)
+            .hint_text("$1, ${name}, \\n, \\t")
+            .font(egui::TextStyle::Monospace);
+        if let Some(m) = margin {
+            field = field.margin(m);
+        }
+        let r = ui.add(field);
         if escaped(ui, &r) {
             act.close = true;
         }

@@ -3095,7 +3095,8 @@ impl eframe::App for BigTextApp {
         self.match_count_tick();
         // The compact bar or the window. Both are drawn before the text, so the find field has
         // Esc first: the text would otherwise take the focus the field gives up on Esc and drop
-        // the selection with the same key.
+        // the selection with the same key (the window shares the text's input where the backend
+        // shows it inside BigText's window).
         if self.search.open && self.settings.find_bar {
             egui::Panel::top("search").show(ui, |ui| self.search_panel(ui));
         } else {
