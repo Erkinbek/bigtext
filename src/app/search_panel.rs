@@ -711,7 +711,9 @@ impl BigTextApp {
                     .on_hover_text(tr("Filter: keep the lines WITHOUT a match"));
                 ui.checkbox(&mut self.search.fields, tr("By fields"))
                     .on_hover_text(tr(FIELDS_TIP));
-                ui.horizontal(|ui| {
+                // Wrapped: a range ("between … and …") goes on under the label instead of
+                // widening the window.
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Time range"));
                     let text = self.range_label().unwrap_or_else(|| tr("Off").to_string());
                     if ui

@@ -3093,9 +3093,13 @@ impl eframe::App for BigTextApp {
             }
         }
         self.match_count_tick();
-        // The compact bar; otherwise the search is a window (`search_window`).
+        // The compact bar or the window. Both are drawn before the text, so the find field has
+        // Esc first: the text would otherwise take the focus the field gives up on Esc and drop
+        // the selection with the same key.
         if self.search.open && self.settings.find_bar {
             egui::Panel::top("search").show(ui, |ui| self.search_panel(ui));
+        } else {
+            self.search_window(&ui.ctx().clone());
         }
         if self.level_bar_visible() && !zen {
             egui::Panel::top("levels").show(ui, |ui| self.level_bar(ui));
@@ -3478,7 +3482,6 @@ impl eframe::App for BigTextApp {
         }
 
         self.dialogs(&ctx);
-        self.search_window(&ctx);
         self.update_dialog(&ctx);
         self.whats_new_ui(&ctx);
         self.marks_window(&ctx);
