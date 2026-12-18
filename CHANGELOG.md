@@ -3,6 +3,18 @@
 All notable changes to BigText. Each release on
 [GitHub](https://github.com/Erkinbek/bigtext/releases) has the full notes and the downloads.
 
+## Unreleased
+
+### Changed
+
+- **Find and Replace is a window** (#39), laid out like EmEditor's: the Find and Replace with
+  fields one under another, every option a named checkbox (Case sensitive, Whole word, Regular
+  expression, Dot matches newline, In selection; for the filter, Lines without a match, By
+  fields, Time range), and the buttons in a column on the right, with Find next as the default.
+  It can be moved and doesn't push the text down. Ctrl+F opens it without the replace field,
+  Ctrl+H with it. **View → Compact find bar** brings back the row over the text; every
+  feature and shortcut works the same in both.
+
 ## 0.26.0 — 2026-12-16
 
 ### Added
