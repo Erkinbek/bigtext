@@ -317,6 +317,8 @@ pub struct Settings {
     pub bidi: bool,
     /// View → Toolbar: a row of buttons under the menu.
     pub toolbar: bool,
+    /// View → Compact find bar: the search as one row over the text (off: a window).
+    pub find_bar: bool,
     /// View → CSV toolbar: delimiters and table tools, also over text (always over a table).
     pub csv_bar: bool,
     /// The CSV toolbar's Custom delimiter (`None`: not chosen yet).
@@ -1003,6 +1005,7 @@ impl BigTextApp {
                 column_ruler: false,
                 bidi: true,
                 toolbar: false,
+                find_bar: false,
                 csv_bar: false,
                 custom_delim: None,
                 json_crumb: true,
@@ -1156,6 +1159,7 @@ impl BigTextApp {
             app.settings.column_ruler = state.column_ruler.unwrap_or(false);
             app.settings.bidi = state.bidi.unwrap_or(true);
             app.settings.toolbar = state.toolbar.unwrap_or(false);
+            app.settings.find_bar = state.find_bar.unwrap_or(false);
             app.settings.csv_bar = state.csv_bar.unwrap_or(false);
             app.settings.custom_delim = state.custom_delim.flatten();
             app.settings.json_crumb = state.json_crumb.unwrap_or(true);
@@ -3089,7 +3093,8 @@ impl eframe::App for BigTextApp {
             }
         }
         self.match_count_tick();
-        if self.search.open {
+        // The compact bar; otherwise the search is a window (`search_window`).
+        if self.search.open && self.settings.find_bar {
             egui::Panel::top("search").show(ui, |ui| self.search_panel(ui));
         }
         if self.level_bar_visible() && !zen {
@@ -3473,6 +3478,7 @@ impl eframe::App for BigTextApp {
         }
 
         self.dialogs(&ctx);
+        self.search_window(&ctx);
         self.update_dialog(&ctx);
         self.whats_new_ui(&ctx);
         self.marks_window(&ctx);

@@ -293,6 +293,8 @@ mod tests {
 
     /// Texts translated through a variable rather than a literal at the call.
     const DYNAMIC: &[&str] = &[
+        // The tip of "by fields" in the find bar and window (`search_panel::FIELDS_TIP`).
+        "Filter by fields: JSON Lines, logfmt (key=value), or the columns of web server and syslog logs. .status >= 500 and (.method = POST or .time >= 10:00); also ==, !=, <, in (a, b), contains, ~ regex, exists, missing, not",
         // The right-click menus of the text.
         "Add to / remove from highlights",
         "Filter by this text",
