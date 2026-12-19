@@ -2396,58 +2396,14 @@ impl BigTextApp {
             }
         }
 
-        if self.confirm.is_some() {
-            // 0 = cancel, 1 = primary, 2 = save (close-tab only)
-            let mut decision = None;
-            let c = self.confirm.as_mut().unwrap();
-            let is_close = matches!(c.action, ConfirmAction::CloseTab(_));
-            egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
-                ui.set_max_width(460.0);
-                ui.heading(&c.title);
-                ui.label(&c.message);
-                if let Some((label, v)) = &mut c.checkbox {
-                    ui.checkbox(v, label.as_str());
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if is_close && ui.button(i18n::tr("Save")).clicked() {
-                        decision = Some(2);
-                    }
-                    let primary = match c.action {
-                        ConfirmAction::CloseTab(_) | ConfirmAction::Exit => "Discard",
-                        ConfirmAction::SaveOverChanged { .. } => "Save anyway",
-                        ConfirmAction::ReplaceOnDisk { .. } => "Replace on disk",
-                        ConfirmAction::CopyLarge { .. } => "Copy",
-                        ConfirmAction::DeleteColumns { .. } => "Delete",
-                        ConfirmAction::CsvRewrite { .. } => "Rewrite",
-                        ConfirmAction::LowSpace(_) => "Continue",
-                        ConfirmAction::LinesOnDisk { .. } => "Delete on disk",
-                        ConfirmAction::TextOpOnDisk { .. } => "Change on disk",
-                        ConfirmAction::ColumnEditOnDisk { .. } => "Fill on disk",
-                        ConfirmAction::SortOnDisk { .. } => "Sort on disk",
-                        ConfirmAction::Trash(_) if cfg!(windows) => "Move to the Recycle Bin",
-                        ConfirmAction::Trash(_) => "Move to the Trash",
-                    };
-                    if ui.button(i18n::tr(primary)).clicked() {
-                        decision = Some(1);
-                    }
-                    if matches!(&c.action, ConfirmAction::LowSpace(l) if matches!(l.resume, Resume::Open { .. })) && ui.button(i18n::tr("Choose folder…")).clicked() {
-                        decision = Some(3);
-                    }
-                    let cancel = ui.button(i18n::tr("Cancel"));
-                    // Keyboard and screen reader users land in the dialog, on its safe choice.
-                    if ui.memory(|m| m.focused().is_none()) {
-                        cancel.request_focus();
-                    }
-                    if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        decision = Some(0);
-                    }
-                });
-            });
-            if let Some(dec) = decision {
-                let c = self.confirm.take().unwrap();
-                self.apply_confirm(ctx, dec, c);
-            }
+        // In the find window instead where it came up there (see `search_window`); BigText's
+        // window is still covered, so that nothing in it is clicked under the question.
+        if !self.search.dialog_in_window {
+            self.confirm_modal(ctx);
+        } else {
+            egui::Modal::new(egui::Id::new("dialog_in_find_window"))
+                .frame(egui::Frame::NONE)
+                .show(ctx, |_| {});
         }
 
         if let Some((doc, items, lines)) = &self.preview {
@@ -2492,14 +2448,8 @@ impl BigTextApp {
             }
         }
 
-        if let Some(e) = self.error.clone() {
-            egui::Modal::new(egui::Id::new("error")).show(ctx, |ui| {
-                ui.heading(i18n::tr("Error"));
-                ui.label(e);
-                if ui.button(i18n::tr("OK")).clicked() {
-                    self.error = None;
-                }
-            });
+        if !self.search.dialog_in_window {
+            self.error_modal(ctx);
         }
 
         if self.show_about {
@@ -2511,6 +2461,75 @@ impl BigTextApp {
                     about_contents(ui);
                 });
         }
+    }
+
+    /// The confirmation, if one is open; gives the rectangle it took.
+    pub(super) fn confirm_modal(&mut self, ctx: &egui::Context) -> Option<egui::Rect> {
+        // 0 = cancel, 1 = primary, 2 = save (close-tab only)
+        let mut decision = None;
+        let c = self.confirm.as_mut()?;
+        let is_close = matches!(c.action, ConfirmAction::CloseTab(_));
+        let shown = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading(&c.title);
+            ui.label(&c.message);
+            if let Some((label, v)) = &mut c.checkbox {
+                ui.checkbox(v, label.as_str());
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if is_close && ui.button(i18n::tr("Save")).clicked() {
+                    decision = Some(2);
+                }
+                let primary = match c.action {
+                    ConfirmAction::CloseTab(_) | ConfirmAction::Exit => "Discard",
+                    ConfirmAction::SaveOverChanged { .. } => "Save anyway",
+                    ConfirmAction::ReplaceOnDisk { .. } => "Replace on disk",
+                    ConfirmAction::CopyLarge { .. } => "Copy",
+                    ConfirmAction::DeleteColumns { .. } => "Delete",
+                    ConfirmAction::CsvRewrite { .. } => "Rewrite",
+                    ConfirmAction::LowSpace(_) => "Continue",
+                    ConfirmAction::LinesOnDisk { .. } => "Delete on disk",
+                    ConfirmAction::TextOpOnDisk { .. } => "Change on disk",
+                    ConfirmAction::ColumnEditOnDisk { .. } => "Fill on disk",
+                    ConfirmAction::SortOnDisk { .. } => "Sort on disk",
+                    ConfirmAction::Trash(_) if cfg!(windows) => "Move to the Recycle Bin",
+                    ConfirmAction::Trash(_) => "Move to the Trash",
+                };
+                if ui.button(i18n::tr(primary)).clicked() {
+                    decision = Some(1);
+                }
+                if matches!(&c.action, ConfirmAction::LowSpace(l) if matches!(l.resume, Resume::Open { .. })) && ui.button(i18n::tr("Choose folder…")).clicked() {
+                    decision = Some(3);
+                }
+                let cancel = ui.button(i18n::tr("Cancel"));
+                // Keyboard and screen reader users land in the dialog, on its safe choice.
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    decision = Some(0);
+                }
+            });
+        });
+        if let Some(dec) = decision {
+            let c = self.confirm.take().unwrap();
+            self.apply_confirm(ctx, dec, c);
+        }
+        Some(shown.response.rect)
+    }
+
+    /// The error, if one is shown; gives the rectangle it took.
+    pub(super) fn error_modal(&mut self, ctx: &egui::Context) -> Option<egui::Rect> {
+        let e = self.error.clone()?;
+        let shown = egui::Modal::new(egui::Id::new("error")).show(ctx, |ui| {
+            ui.heading(i18n::tr("Error"));
+            ui.label(e);
+            if ui.button(i18n::tr("OK")).clicked() {
+                self.error = None;
+            }
+        });
+        Some(shown.response.rect)
     }
 
     /// Carries out the answer to a confirmation: 0 = cancel, 1 = primary, 2 = save.
@@ -2530,7 +2549,8 @@ impl BigTextApp {
                 // The edits are discarded: so are their journals.
                 self.end_recovery();
                 self.exit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // BigText's window, also when the question was in the find window.
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
             (1, ConfirmAction::CopyLarge { doc, cut }) => self.start_copy_job(doc, cut),
             (1, ConfirmAction::Trash(path)) => self.trash_now(path),

@@ -110,6 +110,10 @@ pub struct SearchUi {
     compiled: Option<(Query, Codec, Result<Arc<Matcher>, String>)>,
     /// The inner size the find window was last given (it follows what it shows).
     window_size: Option<egui::Vec2>,
+    /// Whether the find window was usable last frame (no dialog of BigText's was open).
+    window_enabled: bool,
+    /// The open question or error is shown in the find window, not in BigText's.
+    pub(super) dialog_in_window: bool,
 }
 
 impl SearchUi {
@@ -623,7 +627,11 @@ impl BigTextApp {
     /// a column on the right (the default; View → Compact find bar turns it into a row).
     /// The find window; `enabled` is false while a dialog of BigText's is open.
     pub(super) fn search_window(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.confirm.is_none() && self.error.is_none() {
+            self.search.dialog_in_window = false;
+        }
         if !self.search.open || self.settings.find_bar {
+            self.search.dialog_in_window = false;
             return;
         }
         let codec = self.active_codec();
@@ -657,6 +665,9 @@ impl BigTextApp {
             if self.search.focus_find {
                 ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
             }
+            // A dialog of BigText's has just opened.
+            let dialog_opened = !enabled && self.search.window_enabled;
+            self.search.window_enabled = enabled;
             let size = self.search.window_size.unwrap_or(egui::vec2(640.0, 260.0));
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)
@@ -668,27 +679,57 @@ impl BigTextApp {
                 if ui.input(|i| i.viewport().close_requested()) {
                     open = false;
                 }
+                // A question or an error that comes up while this window has the keyboard (Replace
+                // All asking about the disk) shows here: BigText's window may be behind this one,
+                // and Wayland lets neither be brought forward.
+                if dialog_opened && ui.input(|i| i.viewport().focused == Some(true)) {
+                    if self.confirm.is_some() || self.error.is_some() {
+                        self.search.dialog_in_window = true;
+                    } else {
+                        ui.ctx().send_viewport_cmd_to(
+                            egui::ViewportId::ROOT,
+                            egui::ViewportCommand::Focus,
+                        );
+                    }
+                }
                 // The keys of the search work in this window too.
                 if enabled {
                     self.search_shortcuts(ui.ctx());
                 }
-                egui::CentralPanel::default().show(ui, |ui| {
-                    if !enabled {
-                        ui.disable();
+                let content = egui::CentralPanel::default()
+                    .show(ui, |ui| {
+                        if !enabled {
+                            ui.disable();
+                        }
+                        self.search_window_body(ui, codec, &mut act)
+                    })
+                    .inner;
+                // The window takes the size of what it shows (the replace field, a status, a
+                // question).
+                let mut used = content.max.to_vec2() + egui::vec2(8.0, 8.0);
+                if self.search.dialog_in_window {
+                    let ctx = ui.ctx().clone();
+                    let dialog = self.confirm_modal(&ctx).or_else(|| self.error_modal(&ctx));
+                    if let Some(r) = dialog {
+                        used = used.max(r.size() + egui::vec2(32.0, 32.0));
                     }
-                    let content = self.search_window_body(ui, codec, &mut act);
-                    // The window takes the size of what it shows (the replace field, a status).
-                    let used = content.max.to_vec2() + egui::vec2(8.0, 8.0);
-                    if self
-                        .search
-                        .window_size
-                        .is_none_or(|s| (s - used).length() > 0.5)
-                    {
-                        self.search.window_size = Some(used);
-                        ui.ctx()
-                            .send_viewport_cmd(egui::ViewportCommand::InnerSize(used));
+                }
+                if self
+                    .search
+                    .window_size
+                    .is_none_or(|s| (s - used).length() > 0.5)
+                {
+                    self.search.window_size = Some(used);
+                    // On Wayland a window that cannot be resized keeps its first size as its
+                    // smallest and largest one: they change with it.
+                    for cmd in [
+                        egui::ViewportCommand::MinInnerSize(used),
+                        egui::ViewportCommand::MaxInnerSize(used),
+                        egui::ViewportCommand::InnerSize(used),
+                    ] {
+                        ui.ctx().send_viewport_cmd(cmd);
                     }
-                });
+                }
             });
         }
         if !open {
