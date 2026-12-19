@@ -621,7 +621,8 @@ impl BigTextApp {
 
     /// The Find / Find and Replace window: fields and named options on the left, the buttons in
     /// a column on the right (the default; View → Compact find bar turns it into a row).
-    pub(super) fn search_window(&mut self, ctx: &egui::Context) {
+    /// The find window; `enabled` is false while a dialog of BigText's is open.
+    pub(super) fn search_window(&mut self, ctx: &egui::Context, enabled: bool) {
         if !self.search.open || self.settings.find_bar {
             return;
         }
@@ -644,6 +645,9 @@ impl BigTextApp {
                 .resizable(false)
                 .default_pos(egui::pos2(area.right() - 720.0, area.top() + 90.0).max(area.min))
                 .show(ctx, |ui| {
+                    if !enabled {
+                        ui.disable();
+                    }
                     self.search_window_body(ui, codec, &mut act);
                 });
         } else {
@@ -665,8 +669,13 @@ impl BigTextApp {
                     open = false;
                 }
                 // The keys of the search work in this window too.
-                self.search_shortcuts(ui.ctx());
+                if enabled {
+                    self.search_shortcuts(ui.ctx());
+                }
                 egui::CentralPanel::default().show(ui, |ui| {
+                    if !enabled {
+                        ui.disable();
+                    }
                     let content = self.search_window_body(ui, codec, &mut act);
                     // The window takes the size of what it shows (the replace field, a status).
                     let used = content.max.to_vec2() + egui::vec2(8.0, 8.0);

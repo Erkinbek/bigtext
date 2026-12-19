@@ -470,7 +470,7 @@ pub struct BigTextApp {
     pub persist: bool,
     pub diff: Option<extras::DiffResults>,
     pub search: search_panel::SearchUi,
-    pending_replace: Option<(u64, Arc<Matcher>, Template, std::ops::Range<u64>)>,
+    pending_replace: Option<PendingReplace>,
     preview: Option<ReplacePreview>,
     /// The Replace preview being found, and the number of the latest one started.
     preview_job: Option<ops::PreviewJob>,
@@ -951,6 +951,16 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 pub(crate) fn test_app() -> BigTextApp {
     let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
     BigTextApp::new(&cc, StartOptions::default(), Instant::now(), false)
+}
+
+/// A Replace All on disk waiting for its confirmation.
+struct PendingReplace {
+    doc: u64,
+    /// The document's version when it was asked: the range is offsets into that text.
+    version: u64,
+    matcher: Arc<Matcher>,
+    template: Template,
+    range: std::ops::Range<u64>,
 }
 
 impl BigTextApp {
@@ -3100,7 +3110,9 @@ impl eframe::App for BigTextApp {
         if self.search.open && self.settings.find_bar {
             egui::Panel::top("search").show(ui, |ui| self.search_panel(ui));
         } else {
-            self.search_window(&ui.ctx().clone());
+            // Under a dialog the window (a window of its own, which the dialog does not cover)
+            // is greyed out like the rest of BigText.
+            self.search_window(&ui.ctx().clone(), !modal_open);
         }
         if self.level_bar_visible() && !zen {
             egui::Panel::top("levels").show(ui, |ui| self.level_bar(ui));
