@@ -317,6 +317,8 @@ pub struct Settings {
     pub bidi: bool,
     /// View → Toolbar: a row of buttons under the menu.
     pub toolbar: bool,
+    /// View → Compact find bar: the search as one row over the text (off: a window).
+    pub find_bar: bool,
     /// View → CSV toolbar: delimiters and table tools, also over text (always over a table).
     pub csv_bar: bool,
     /// The CSV toolbar's Custom delimiter (`None`: not chosen yet).
@@ -468,7 +470,7 @@ pub struct BigTextApp {
     pub persist: bool,
     pub diff: Option<extras::DiffResults>,
     pub search: search_panel::SearchUi,
-    pending_replace: Option<(u64, Arc<Matcher>, Template, std::ops::Range<u64>)>,
+    pending_replace: Option<PendingReplace>,
     preview: Option<ReplacePreview>,
     /// The Replace preview being found, and the number of the latest one started.
     preview_job: Option<ops::PreviewJob>,
@@ -951,6 +953,16 @@ pub(crate) fn test_app() -> BigTextApp {
     BigTextApp::new(&cc, StartOptions::default(), Instant::now(), false)
 }
 
+/// A Replace All on disk waiting for its confirmation.
+struct PendingReplace {
+    doc: u64,
+    /// The document's version when it was asked: the range is offsets into that text.
+    version: u64,
+    matcher: Arc<Matcher>,
+    template: Template,
+    range: std::ops::Range<u64>,
+}
+
 impl BigTextApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -1003,6 +1015,7 @@ impl BigTextApp {
                 column_ruler: false,
                 bidi: true,
                 toolbar: false,
+                find_bar: false,
                 csv_bar: false,
                 custom_delim: None,
                 json_crumb: true,
@@ -1156,6 +1169,7 @@ impl BigTextApp {
             app.settings.column_ruler = state.column_ruler.unwrap_or(false);
             app.settings.bidi = state.bidi.unwrap_or(true);
             app.settings.toolbar = state.toolbar.unwrap_or(false);
+            app.settings.find_bar = state.find_bar.unwrap_or(false);
             app.settings.csv_bar = state.csv_bar.unwrap_or(false);
             app.settings.custom_delim = state.custom_delim.flatten();
             app.settings.json_crumb = state.json_crumb.unwrap_or(true);
@@ -2382,58 +2396,14 @@ impl BigTextApp {
             }
         }
 
-        if self.confirm.is_some() {
-            // 0 = cancel, 1 = primary, 2 = save (close-tab only)
-            let mut decision = None;
-            let c = self.confirm.as_mut().unwrap();
-            let is_close = matches!(c.action, ConfirmAction::CloseTab(_));
-            egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
-                ui.set_max_width(460.0);
-                ui.heading(&c.title);
-                ui.label(&c.message);
-                if let Some((label, v)) = &mut c.checkbox {
-                    ui.checkbox(v, label.as_str());
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if is_close && ui.button(i18n::tr("Save")).clicked() {
-                        decision = Some(2);
-                    }
-                    let primary = match c.action {
-                        ConfirmAction::CloseTab(_) | ConfirmAction::Exit => "Discard",
-                        ConfirmAction::SaveOverChanged { .. } => "Save anyway",
-                        ConfirmAction::ReplaceOnDisk { .. } => "Replace on disk",
-                        ConfirmAction::CopyLarge { .. } => "Copy",
-                        ConfirmAction::DeleteColumns { .. } => "Delete",
-                        ConfirmAction::CsvRewrite { .. } => "Rewrite",
-                        ConfirmAction::LowSpace(_) => "Continue",
-                        ConfirmAction::LinesOnDisk { .. } => "Delete on disk",
-                        ConfirmAction::TextOpOnDisk { .. } => "Change on disk",
-                        ConfirmAction::ColumnEditOnDisk { .. } => "Fill on disk",
-                        ConfirmAction::SortOnDisk { .. } => "Sort on disk",
-                        ConfirmAction::Trash(_) if cfg!(windows) => "Move to the Recycle Bin",
-                        ConfirmAction::Trash(_) => "Move to the Trash",
-                    };
-                    if ui.button(i18n::tr(primary)).clicked() {
-                        decision = Some(1);
-                    }
-                    if matches!(&c.action, ConfirmAction::LowSpace(l) if matches!(l.resume, Resume::Open { .. })) && ui.button(i18n::tr("Choose folder…")).clicked() {
-                        decision = Some(3);
-                    }
-                    let cancel = ui.button(i18n::tr("Cancel"));
-                    // Keyboard and screen reader users land in the dialog, on its safe choice.
-                    if ui.memory(|m| m.focused().is_none()) {
-                        cancel.request_focus();
-                    }
-                    if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        decision = Some(0);
-                    }
-                });
-            });
-            if let Some(dec) = decision {
-                let c = self.confirm.take().unwrap();
-                self.apply_confirm(ctx, dec, c);
-            }
+        // In the find window instead where it came up there (see `search_window`); BigText's
+        // window is still covered, so that nothing in it is clicked under the question.
+        if !self.search.dialog_in_window {
+            self.confirm_modal(ctx);
+        } else {
+            egui::Modal::new(egui::Id::new("dialog_in_find_window"))
+                .frame(egui::Frame::NONE)
+                .show(ctx, |_| {});
         }
 
         if let Some((doc, items, lines)) = &self.preview {
@@ -2478,14 +2448,8 @@ impl BigTextApp {
             }
         }
 
-        if let Some(e) = self.error.clone() {
-            egui::Modal::new(egui::Id::new("error")).show(ctx, |ui| {
-                ui.heading(i18n::tr("Error"));
-                ui.label(e);
-                if ui.button(i18n::tr("OK")).clicked() {
-                    self.error = None;
-                }
-            });
+        if !self.search.dialog_in_window {
+            self.error_modal(ctx);
         }
 
         if self.show_about {
@@ -2497,6 +2461,75 @@ impl BigTextApp {
                     about_contents(ui);
                 });
         }
+    }
+
+    /// The confirmation, if one is open; gives the rectangle it took.
+    pub(super) fn confirm_modal(&mut self, ctx: &egui::Context) -> Option<egui::Rect> {
+        // 0 = cancel, 1 = primary, 2 = save (close-tab only)
+        let mut decision = None;
+        let c = self.confirm.as_mut()?;
+        let is_close = matches!(c.action, ConfirmAction::CloseTab(_));
+        let shown = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading(&c.title);
+            ui.label(&c.message);
+            if let Some((label, v)) = &mut c.checkbox {
+                ui.checkbox(v, label.as_str());
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if is_close && ui.button(i18n::tr("Save")).clicked() {
+                    decision = Some(2);
+                }
+                let primary = match c.action {
+                    ConfirmAction::CloseTab(_) | ConfirmAction::Exit => "Discard",
+                    ConfirmAction::SaveOverChanged { .. } => "Save anyway",
+                    ConfirmAction::ReplaceOnDisk { .. } => "Replace on disk",
+                    ConfirmAction::CopyLarge { .. } => "Copy",
+                    ConfirmAction::DeleteColumns { .. } => "Delete",
+                    ConfirmAction::CsvRewrite { .. } => "Rewrite",
+                    ConfirmAction::LowSpace(_) => "Continue",
+                    ConfirmAction::LinesOnDisk { .. } => "Delete on disk",
+                    ConfirmAction::TextOpOnDisk { .. } => "Change on disk",
+                    ConfirmAction::ColumnEditOnDisk { .. } => "Fill on disk",
+                    ConfirmAction::SortOnDisk { .. } => "Sort on disk",
+                    ConfirmAction::Trash(_) if cfg!(windows) => "Move to the Recycle Bin",
+                    ConfirmAction::Trash(_) => "Move to the Trash",
+                };
+                if ui.button(i18n::tr(primary)).clicked() {
+                    decision = Some(1);
+                }
+                if matches!(&c.action, ConfirmAction::LowSpace(l) if matches!(l.resume, Resume::Open { .. })) && ui.button(i18n::tr("Choose folder…")).clicked() {
+                    decision = Some(3);
+                }
+                let cancel = ui.button(i18n::tr("Cancel"));
+                // Keyboard and screen reader users land in the dialog, on its safe choice.
+                if ui.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    decision = Some(0);
+                }
+            });
+        });
+        if let Some(dec) = decision {
+            let c = self.confirm.take().unwrap();
+            self.apply_confirm(ctx, dec, c);
+        }
+        Some(shown.response.rect)
+    }
+
+    /// The error, if one is shown; gives the rectangle it took.
+    pub(super) fn error_modal(&mut self, ctx: &egui::Context) -> Option<egui::Rect> {
+        let e = self.error.clone()?;
+        let shown = egui::Modal::new(egui::Id::new("error")).show(ctx, |ui| {
+            ui.heading(i18n::tr("Error"));
+            ui.label(e);
+            if ui.button(i18n::tr("OK")).clicked() {
+                self.error = None;
+            }
+        });
+        Some(shown.response.rect)
     }
 
     /// Carries out the answer to a confirmation: 0 = cancel, 1 = primary, 2 = save.
@@ -2516,7 +2549,8 @@ impl BigTextApp {
                 // The edits are discarded: so are their journals.
                 self.end_recovery();
                 self.exit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // BigText's window, also when the question was in the find window.
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
             (1, ConfirmAction::CopyLarge { doc, cut }) => self.start_copy_job(doc, cut),
             (1, ConfirmAction::Trash(path)) => self.trash_now(path),
@@ -3089,8 +3123,16 @@ impl eframe::App for BigTextApp {
             }
         }
         self.match_count_tick();
-        if self.search.open {
+        // The compact bar or the window. Both are drawn before the text, so the find field has
+        // Esc first: the text would otherwise take the focus the field gives up on Esc and drop
+        // the selection with the same key (the window shares the text's input where the backend
+        // shows it inside BigText's window).
+        if self.search.open && self.settings.find_bar {
             egui::Panel::top("search").show(ui, |ui| self.search_panel(ui));
+        } else {
+            // Under a dialog the window (a window of its own, which the dialog does not cover)
+            // is greyed out like the rest of BigText.
+            self.search_window(&ui.ctx().clone(), !modal_open);
         }
         if self.level_bar_visible() && !zen {
             egui::Panel::top("levels").show(ui, |ui| self.level_bar(ui));

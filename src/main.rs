@@ -282,6 +282,11 @@ fn main() -> eframe::Result {
             let persist =
                 bench.is_none() && self_test.is_none() && tour.is_none() && demo.is_none();
             let mut app = app::BigTextApp::new(cc, start, process_start, persist);
+            // The self-test, the tour, the demo and the benchmark drive and capture the main
+            // window only, so the find window is drawn inside it there.
+            if !persist {
+                cc.egui_ctx.set_embed_viewports(true);
+            }
             if persist {
                 if let Some(lock) = instance::lock_path() {
                     app.start_instance_server(lock);

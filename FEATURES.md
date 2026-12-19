@@ -91,6 +91,9 @@ keyboard shortcuts.
   `MM/DD/YYYY`, Apache `[01/May/2024:14:32:05`, syslog `May  1 14:32:05` and bare times, with
   milliseconds. When a selection spans timestamped lines, the status bar shows the time
   between its first and last line (**Δt**).
+- **Find window or compact bar**: the search is a window like EmEditor's, with the fields one
+  under another, named checkboxes and a column of buttons (Ctrl+F: find, Ctrl+H: with the
+  replace field), in a window of its own that can go past BigText's edges; **View → Compact find bar** shows it as one row over the text instead.
 - **Search history**: the ▾ button next to the find field, or Up/Down inside it, brings back
   recent patterns (kept across sessions).
 - **Ctrl+F** puts selected text (one line, up to 256 bytes) into the find field and selects

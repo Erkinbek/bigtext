@@ -21,6 +21,28 @@ use super::{BigTextApp, Msg};
 pub const RESULT_CAP: usize = 1_000_000;
 /// Patterns remembered in the search history.
 pub const HISTORY_MAX: usize = 30;
+/// The find window: the column of fields and options, and the column of buttons.
+const WINDOW_FIELDS_WIDTH: f32 = 470.0;
+const WINDOW_BUTTON_WIDTH: f32 = 132.0;
+/// The find and replace fields of the window: taller than egui's, like a dialog's.
+const WINDOW_FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(6, 6);
+const WINDOW_FIELD_HEIGHT: f32 = 28.0;
+/// The tip of the "by fields" option of the bar and the window.
+const FIELDS_TIP: &str = "Filter by fields: JSON Lines, logfmt (key=value), or the columns of web server and syslog logs. .status >= 500 and (.method = POST or .time >= 10:00); also ==, !=, <, in (a, b), contains, ~ regex, exists, missing, not";
+
+/// What the find bar or window asked for in this frame, run once it is drawn.
+#[derive(Default)]
+struct SearchActions {
+    next: Option<bool>,
+    all: bool,
+    cancel: bool,
+    close: bool,
+    replace: bool,
+    replace_all: bool,
+    preview: bool,
+    filter: bool,
+    mark: bool,
+}
 
 #[derive(Default)]
 pub struct ResultsData {
@@ -86,6 +108,12 @@ pub struct SearchUi {
     pub send_buttons: [Option<egui::Rect>; 2],
     pub send_items: Vec<(SendTo, egui::Rect)>,
     compiled: Option<(Query, Codec, Result<Arc<Matcher>, String>)>,
+    /// The inner size the find window was last given (it follows what it shows).
+    window_size: Option<egui::Vec2>,
+    /// Whether the find window was usable last frame (no dialog of BigText's was open).
+    window_enabled: bool,
+    /// The open question or error is shown in the find window, not in BigText's.
+    pub(super) dialog_in_window: bool,
 }
 
 impl SearchUi {
@@ -133,10 +161,8 @@ impl SearchUi {
 impl BigTextApp {
     pub(crate) fn open_search(&mut self, replace: bool) {
         self.search.open = true;
-        self.search.replace_open = replace || self.search.replace_open && self.search.open;
-        if replace {
-            self.search.replace_open = true;
-        }
+        // The window shows the replace field for Ctrl+H only; the compact bar keeps it once open.
+        self.search.replace_open = replace || self.settings.find_bar && self.search.replace_open;
         self.search.focus_find = true;
         // Prefill from a short single-line selection.
         if let Some(d) = self.docs.get(self.active) {
@@ -490,187 +516,588 @@ impl BigTextApp {
         }
     }
 
+    /// The compact find bar: one row over the text (View → Compact find bar).
     pub(super) fn search_panel(&mut self, ui: &mut egui::Ui) {
-        let codec = self
-            .docs
-            .get(self.active)
-            .map(|d| d.buf.codec)
-            .unwrap_or(Codec::utf8());
-        let mut do_next = None;
-        let mut do_all = false;
-        let mut do_cancel = false;
-        let mut do_close = false;
-        let mut do_replace = false;
-        let mut do_replace_all = false;
-        let mut do_preview = false;
-        let mut do_filter = false;
-        let mut do_mark = false;
+        let codec = self.active_codec();
+        let mut act = SearchActions::default();
         ui.horizontal(|ui| {
             ui.label(tr("Find"));
-            let r = ui.add(TextEdit::singleline(&mut self.search.query.pattern).desired_width(320.0).hint_text(tr("text or regex")).font(egui::TextStyle::Monospace));
-            if self.search.focus_find {
-                // Ctrl+F selects the pattern (the old one, or the selection just put there), so
-                // typing replaces it.
-                r.request_focus();
-                select_all(ui.ctx(), r.id, &self.search.query.pattern);
-                self.search.focus_find = false;
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                do_next = Some(!ui.input(|i| i.modifiers.shift));
-                r.request_focus();
-            }
-            if escaped(ui, &r) {
-                do_close = true;
-            }
+            self.find_field(ui, 320.0, None, &mut act);
             if let Some((text, tip)) = self.match_counter() {
-                ui.label(RichText::new(text).monospace().weak()).on_hover_text(tip);
+                ui.label(RichText::new(text).monospace().weak())
+                    .on_hover_text(tip);
             }
-            if r.has_focus() {
-                let (up, down) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)));
-                if up || down {
-                    self.search.step_history(up);
-                }
-            }
-            let history = self.search.history.clone();
-            ui.add_enabled_ui(!history.is_empty(), |ui| {
-                ui.menu_button("▾", |ui| {
-                    for h in history {
-                        let label: String = h.chars().take(80).collect();
-                        if ui.button(RichText::new(label).monospace()).clicked() {
-                            self.search.query.pattern = h;
-                            self.search.focus_find = true;
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button(tr("Clear history")).clicked() {
-                        self.search.history.clear();
-                    }
-                })
+            self.history_button(ui);
+            ui.menu_button("★", |ui| self.saved_menu(ui))
                 .response
-                .on_hover_text(tr("Search history (Up/Down in the field)"));
-            });
-            ui.menu_button("★", |ui| self.saved_menu(ui)).response.on_hover_text(tr("Saved searches"));
-            if ui.button(RichText::new("AI").monospace()).on_hover_text(tr("Write the pattern from a description or from the selected lines (AI)")).clicked() {
-                self.open_ai_regex();
-            }
+                .on_hover_text(tr("Saved searches"));
+            self.ai_button(ui);
             let q = &mut self.search.query;
-            ui.toggle_value(&mut q.case_sensitive, RichText::new("Aa").monospace()).on_hover_text(tr("Case sensitive"));
-            ui.toggle_value(&mut q.whole_word, RichText::new("W").monospace()).on_hover_text(tr("Whole word"));
-            ui.toggle_value(&mut q.regex, RichText::new(".*").monospace()).on_hover_text(tr("Regular expression (linear time)"));
-            ui.toggle_value(&mut q.dot_all, RichText::new("\\n").monospace()).on_hover_text(tr("Multiline: dot matches newline"));
-            ui.toggle_value(&mut self.search.in_selection, RichText::new("Sel").monospace()).on_hover_text(tr("Search in selection (Find All / Replace All)"));
-            let tip = self.range_label().unwrap_or_else(|| tr("Search and filter only between two times").to_string());
-            if ui.selectable_label(self.range.active.is_some(), RichText::new(tr("Time")).monospace()).on_hover_text(tip).clicked() {
-                self.range.open = true;
-                if let Some(a) = &self.range.active {
-                    (self.range.from, self.range.to) = (a.from.clone(), a.to.clone());
-                }
+            ui.toggle_value(&mut q.case_sensitive, RichText::new("Aa").monospace())
+                .on_hover_text(tr("Case sensitive"));
+            ui.toggle_value(&mut q.whole_word, RichText::new("W").monospace())
+                .on_hover_text(tr("Whole word"));
+            ui.toggle_value(&mut q.regex, RichText::new(".*").monospace())
+                .on_hover_text(tr("Regular expression (linear time)"));
+            ui.toggle_value(&mut q.dot_all, RichText::new("\\n").monospace())
+                .on_hover_text(tr("Multiline: dot matches newline"));
+            ui.toggle_value(
+                &mut self.search.in_selection,
+                RichText::new("Sel").monospace(),
+            )
+            .on_hover_text(tr("Search in selection (Find All / Replace All)"));
+            let tip = self
+                .range_label()
+                .unwrap_or_else(|| tr("Search and filter only between two times").to_string());
+            if ui
+                .selectable_label(
+                    self.range.active.is_some(),
+                    RichText::new(tr("Time")).monospace(),
+                )
+                .on_hover_text(tip)
+                .clicked()
+            {
+                self.open_time_range();
             }
-            if ui.button("◀").on_hover_text(tr("Find previous (Shift+F3)")).clicked() {
-                do_next = Some(false);
+            if ui
+                .button("◀")
+                .on_hover_text(tr("Find previous (Shift+F3)"))
+                .clicked()
+            {
+                act.next = Some(false);
             }
             if ui.button("▶").on_hover_text(tr("Find next (F3)")).clicked() {
-                do_next = Some(true);
+                act.next = Some(true);
             }
             if ui.button(tr("Find All")).clicked() {
-                do_all = true;
+                act.all = true;
             }
             ui.separator();
-            ui.toggle_value(&mut self.search.invert, RichText::new("!").monospace()).on_hover_text(tr("Filter: keep the lines WITHOUT a match"));
-            ui.toggle_value(&mut self.search.fields, RichText::new("{}").monospace()).on_hover_text(tr("Filter by fields: JSON Lines, logfmt (key=value), or the columns of web server and syslog logs. .status >= 500 and (.method = POST or .time >= 10:00); also ==, !=, <, in (a, b), contains, ~ regex, exists, missing, not"));
-            if ui.button(tr("Filter")).on_hover_text(tr("Show only the lines with a match (Ctrl+Shift+F)")).clicked() {
-                do_filter = true;
+            ui.toggle_value(&mut self.search.invert, RichText::new("!").monospace())
+                .on_hover_text(tr("Filter: keep the lines WITHOUT a match"));
+            ui.toggle_value(&mut self.search.fields, RichText::new("{}").monospace())
+                .on_hover_text(tr(FIELDS_TIP));
+            if ui
+                .button(tr("Filter"))
+                .on_hover_text(tr("Show only the lines with a match (Ctrl+Shift+F)"))
+                .clicked()
+            {
+                act.filter = true;
             }
-            let table = self.docs.get(self.active).is_some_and(|d| d.table);
-            if let (Some(c), true) = (self.search.filter_column, table) {
-                ui.label(RichText::new(trf("in column {n}", &[("n", &(c + 1).to_string())])).color(super::theme::info_text(ui)))
-                    .on_hover_text(tr("Filter looks at this column only (set from a column header's menu)"));
-                if ui.small_button("×").on_hover_text(tr("Filter in all columns")).clicked() {
-                    self.search.filter_column = None;
-                }
+            self.filter_column_note(ui);
+            if ui
+                .button(tr("Mark"))
+                .on_hover_text(tr(
+                    "Highlight this pattern in its own colour (View → Highlights)",
+                ))
+                .clicked()
+            {
+                act.mark = true;
             }
-            if ui.button(tr("Mark")).on_hover_text(tr("Highlight this pattern in its own colour (View → Highlights)")).clicked() {
-                do_mark = true;
-            }
-            let running = self.docs.get(self.active).and_then(|d| d.results.as_ref()).is_some_and(|r| r.is_running());
-            if running && ui.button(tr("Cancel")).clicked() {
-                do_cancel = true;
+            if self.find_all_running() && ui.button(tr("Cancel")).clicked() {
+                act.cancel = true;
             }
             if ui.small_button("×").clicked() {
-                do_close = true;
+                act.close = true;
             }
             if !self.search.status.is_empty() {
                 ui.label(&self.search.status);
             }
         });
-        // The engine's message points at the error with a caret, so it is shown in full, in
-        // monospace, while typing.
-        if !self.search.query.pattern.is_empty() {
-            if let Err(e) = self.search.matcher(codec) {
-                let color = ui.visuals().error_fg_color;
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(regex_error_text(&e)).monospace().color(color));
-                    });
-            }
-        }
+        self.regex_error(ui, codec);
         if self.search.replace_open {
             ui.horizontal(|ui| {
                 ui.label(tr("Replace"));
-                let r = ui.add(
-                    TextEdit::singleline(&mut self.search.replace_with)
-                        .desired_width(320.0)
-                        .hint_text("$1, ${name}, \\n, \\t")
-                        .font(egui::TextStyle::Monospace),
-                );
-                if escaped(ui, &r) {
-                    do_close = true;
-                }
+                self.replace_field(ui, 320.0, None, &mut act);
                 if ui.button(tr("Replace")).clicked() {
-                    do_replace = true;
+                    act.replace = true;
                 }
                 if ui.button(tr("Replace All")).clicked() {
-                    do_replace_all = true;
+                    act.replace_all = true;
                 }
                 if ui.button(tr("Preview")).clicked() {
-                    do_preview = true;
+                    act.preview = true;
                 }
             });
         }
-        if do_close {
+        self.run_search_actions(act);
+    }
+
+    /// The Find / Find and Replace window: fields and named options on the left, the buttons in
+    /// a column on the right (the default; View → Compact find bar turns it into a row).
+    /// The find window; `enabled` is false while a dialog of BigText's is open.
+    pub(super) fn search_window(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.confirm.is_none() && self.error.is_none() {
+            self.search.dialog_in_window = false;
+        }
+        if !self.search.open || self.settings.find_bar {
+            self.search.dialog_in_window = false;
+            return;
+        }
+        let codec = self.active_codec();
+        let mut act = SearchActions::default();
+        let mut open = true;
+        let title = if self.search.replace_open {
+            tr("Find and Replace")
+        } else {
+            tr("Find")
+        };
+        if ctx.embed_viewports() {
+            // One window only (the self-test, the tour and the demo, which drive and capture
+            // BigText's window): the find window is drawn inside it, at its top right.
+            let area = ctx.content_rect();
+            egui::Window::new(title)
+                .id(egui::Id::new("search_window"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_pos(egui::pos2(area.right() - 720.0, area.top() + 90.0).max(area.min))
+                .show(ctx, |ui| {
+                    if !enabled {
+                        ui.disable();
+                    }
+                    self.search_window_body(ui, codec, &mut act);
+                });
+        } else {
+            // A window of its own (a viewport), so it can be moved past the edges of BigText's
+            // window.
+            let id = egui::ViewportId::from_hash_of("search_window");
+            if self.search.focus_find {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+            }
+            // A dialog of BigText's has just opened.
+            let dialog_opened = !enabled && self.search.window_enabled;
+            self.search.window_enabled = enabled;
+            let size = self.search.window_size.unwrap_or(egui::vec2(640.0, 260.0));
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size(size)
+                .with_resizable(false)
+                .with_minimize_button(false)
+                .with_maximize_button(false);
+            ctx.show_viewport_immediate(id, builder, |ui, _class| {
+                if ui.input(|i| i.viewport().close_requested()) {
+                    open = false;
+                }
+                // A question or an error that comes up while this window has the keyboard (Replace
+                // All asking about the disk) shows here: BigText's window may be behind this one,
+                // and Wayland lets neither be brought forward.
+                if dialog_opened && ui.input(|i| i.viewport().focused == Some(true)) {
+                    if self.confirm.is_some() || self.error.is_some() {
+                        self.search.dialog_in_window = true;
+                    } else {
+                        ui.ctx().send_viewport_cmd_to(
+                            egui::ViewportId::ROOT,
+                            egui::ViewportCommand::Focus,
+                        );
+                    }
+                }
+                // The keys of the search work in this window too.
+                if enabled {
+                    self.search_shortcuts(ui.ctx());
+                }
+                let content = egui::CentralPanel::default()
+                    .show(ui, |ui| {
+                        if !enabled {
+                            ui.disable();
+                        }
+                        self.search_window_body(ui, codec, &mut act)
+                    })
+                    .inner;
+                // The window takes the size of what it shows (the replace field, a status, a
+                // question).
+                let mut used = content.max.to_vec2() + egui::vec2(8.0, 8.0);
+                if self.search.dialog_in_window {
+                    let ctx = ui.ctx().clone();
+                    let dialog = self.confirm_modal(&ctx).or_else(|| self.error_modal(&ctx));
+                    if let Some(r) = dialog {
+                        used = used.max(r.size() + egui::vec2(32.0, 32.0));
+                    }
+                }
+                if self
+                    .search
+                    .window_size
+                    .is_none_or(|s| (s - used).length() > 0.5)
+                {
+                    self.search.window_size = Some(used);
+                    // On Wayland a window that cannot be resized keeps its first size as its
+                    // smallest and largest one: they change with it.
+                    for cmd in [
+                        egui::ViewportCommand::MinInnerSize(used),
+                        egui::ViewportCommand::MaxInnerSize(used),
+                        egui::ViewportCommand::InnerSize(used),
+                    ] {
+                        ui.ctx().send_viewport_cmd(cmd);
+                    }
+                }
+            });
+        }
+        if !open {
+            act.close = true;
+        }
+        self.run_search_actions(act);
+    }
+
+    /// What the find window shows; returns the rectangle it took.
+    fn search_window_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        codec: Codec,
+        act: &mut SearchActions,
+    ) -> egui::Rect {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
+        ui.vertical(|ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(WINDOW_FIELDS_WIDTH);
+                    self.search_window_fields(ui, act);
+                });
+                ui.add_space(10.0);
+                ui.vertical(|ui| self.search_window_buttons(ui, act));
+            });
+            if !self.search.status.is_empty() {
+                ui.separator();
+                ui.label(&self.search.status);
+            }
+            self.regex_error(ui, codec);
+        })
+        .response
+        .rect
+    }
+
+    /// Ctrl+F, Ctrl+H, F3, Shift+F3 and Ctrl+Shift+F while the find window has the keyboard.
+    fn search_shortcuts(&mut self, ctx: &egui::Context) {
+        use super::commands::Cmd;
+        for (cmd, k) in self.keymap.bound() {
+            if matches!(
+                cmd,
+                Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::Filter
+            ) && ctx.input_mut(|i| i.consume_shortcut(&k))
+            {
+                self.run(ctx, cmd);
+            }
+        }
+    }
+
+    fn search_window_fields(&mut self, ui: &mut egui::Ui, act: &mut SearchActions) {
+        ui.horizontal(|ui| {
+            ui.label(tr("Find"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some((text, tip)) = self.match_counter() {
+                    ui.label(RichText::new(text).monospace().weak())
+                        .on_hover_text(tip);
+                }
+            });
+        });
+        // Room for the three buttons right of the field.
+        let width = (ui.available_width() - 96.0).max(160.0);
+        ui.horizontal(|ui| {
+            // The buttons beside the field are as tall as it.
+            ui.spacing_mut().interact_size.y = WINDOW_FIELD_HEIGHT;
+            self.find_field(ui, width, Some(WINDOW_FIELD_MARGIN), act);
+            self.history_button(ui);
+            ui.menu_button("★", |ui| self.saved_menu(ui))
+                .response
+                .on_hover_text(tr("Saved searches"));
+            self.ai_button(ui);
+        });
+        if self.search.replace_open {
+            ui.label(tr("Replace with"));
+            self.replace_field(ui, width, Some(WINDOW_FIELD_MARGIN), act);
+        }
+        ui.add_space(4.0);
+        ui.horizontal_top(|ui| {
+            let column = (ui.available_width() - 16.0) / 2.0;
+            ui.vertical(|ui| {
+                ui.set_width(column);
+                let q = &mut self.search.query;
+                ui.checkbox(&mut q.case_sensitive, tr("Case sensitive"));
+                ui.checkbox(&mut q.whole_word, tr("Whole word"));
+                ui.checkbox(&mut q.regex, tr("Regular expression"))
+                    .on_hover_text(tr("Regular expression (linear time)"));
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.add_enabled(
+                        q.regex,
+                        egui::Checkbox::new(&mut q.dot_all, tr("Dot matches newline")),
+                    )
+                    .on_hover_text(tr("Multiline: dot matches newline"));
+                });
+                ui.separator();
+                ui.checkbox(&mut self.search.in_selection, tr("In selection"))
+                    .on_hover_text(tr("Search in selection (Find All / Replace All)"));
+            });
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.set_width(column);
+                ui.label(RichText::new(tr("Filter")).weak());
+                ui.checkbox(&mut self.search.invert, tr("Lines without a match"))
+                    .on_hover_text(tr("Filter: keep the lines WITHOUT a match"));
+                ui.checkbox(&mut self.search.fields, tr("By fields"))
+                    .on_hover_text(tr(FIELDS_TIP));
+                // Wrapped: a range ("between … and …") goes on under the label instead of
+                // widening the window.
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Time range"));
+                    let text = self.range_label().unwrap_or_else(|| tr("Off").to_string());
+                    if ui
+                        .link(text)
+                        .on_hover_text(tr("Search and filter only between two times"))
+                        .clicked()
+                    {
+                        self.open_time_range();
+                    }
+                });
+                ui.horizontal(|ui| self.filter_column_note(ui));
+            });
+        });
+    }
+
+    fn search_window_buttons(&mut self, ui: &mut egui::Ui, act: &mut SearchActions) {
+        let size = [WINDOW_BUTTON_WIDTH, 22.0];
+        let button = |ui: &mut egui::Ui, text: &str| ui.add_sized(size, egui::Button::new(text));
+        // The default button: what Enter in the field does.
+        let selection = ui.visuals().selection;
+        let next = egui::Button::new(RichText::new(tr("Find next")).color(selection.stroke.color))
+            .fill(selection.bg_fill);
+        if ui
+            .add_sized(size, next)
+            .on_hover_text(tr("Find next (F3)"))
+            .clicked()
+        {
+            act.next = Some(true);
+        }
+        if button(ui, tr("Find previous"))
+            .on_hover_text(tr("Find previous (Shift+F3)"))
+            .clicked()
+        {
+            act.next = Some(false);
+        }
+        if button(ui, tr("Find All")).clicked() {
+            act.all = true;
+        }
+        if self.find_all_running() && button(ui, tr("Cancel")).clicked() {
+            act.cancel = true;
+        }
+        if self.search.replace_open {
+            ui.add_space(5.0);
+            if button(ui, tr("Replace")).clicked() {
+                act.replace = true;
+            }
+            if button(ui, tr("Replace All")).clicked() {
+                act.replace_all = true;
+            }
+            if button(ui, tr("Preview")).clicked() {
+                act.preview = true;
+            }
+        }
+        ui.add_space(5.0);
+        if button(ui, tr("Filter"))
+            .on_hover_text(tr("Show only the lines with a match (Ctrl+Shift+F)"))
+            .clicked()
+        {
+            act.filter = true;
+        }
+        if button(ui, tr("Mark"))
+            .on_hover_text(tr(
+                "Highlight this pattern in its own colour (View → Highlights)",
+            ))
+            .clicked()
+        {
+            act.mark = true;
+        }
+    }
+
+    /// The pattern field of the bar and the window: Ctrl+F selects the pattern, Enter and
+    /// Shift+Enter find the next and previous match, Esc closes, Up/Down step through the history.
+    /// `margin`: the window's taller field (`None`: egui's own, in the compact bar).
+    fn find_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        margin: Option<egui::Margin>,
+        act: &mut SearchActions,
+    ) {
+        let mut field = TextEdit::singleline(&mut self.search.query.pattern)
+            .desired_width(width)
+            .hint_text(tr("text or regex"))
+            .font(egui::TextStyle::Monospace);
+        if let Some(m) = margin {
+            field = field.margin(m);
+        }
+        let r = ui.add(field);
+        if self.search.focus_find {
+            // Ctrl+F selects the pattern (the old one, or the selection just put there), so
+            // typing replaces it.
+            r.request_focus();
+            select_all(ui.ctx(), r.id, &self.search.query.pattern);
+            self.search.focus_find = false;
+        }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            act.next = Some(!ui.input(|i| i.modifiers.shift));
+            r.request_focus();
+        }
+        if escaped(ui, &r) {
+            act.close = true;
+        }
+        if r.has_focus() {
+            let (up, down) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                )
+            });
+            if up || down {
+                self.search.step_history(up);
+            }
+        }
+    }
+
+    fn replace_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        margin: Option<egui::Margin>,
+        act: &mut SearchActions,
+    ) {
+        let mut field = TextEdit::singleline(&mut self.search.replace_with)
+            .desired_width(width)
+            .hint_text("$1, ${name}, \\n, \\t")
+            .font(egui::TextStyle::Monospace);
+        if let Some(m) = margin {
+            field = field.margin(m);
+        }
+        let r = ui.add(field);
+        if escaped(ui, &r) {
+            act.close = true;
+        }
+    }
+
+    /// ▾: the recent patterns.
+    fn history_button(&mut self, ui: &mut egui::Ui) {
+        let history = self.search.history.clone();
+        ui.add_enabled_ui(!history.is_empty(), |ui| {
+            ui.menu_button("▾", |ui| {
+                for h in history {
+                    let label: String = h.chars().take(80).collect();
+                    if ui.button(RichText::new(label).monospace()).clicked() {
+                        self.search.query.pattern = h;
+                        self.search.focus_find = true;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button(tr("Clear history")).clicked() {
+                    self.search.history.clear();
+                }
+            })
+            .response
+            .on_hover_text(tr("Search history (Up/Down in the field)"));
+        });
+    }
+
+    fn ai_button(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button(RichText::new("AI").monospace())
+            .on_hover_text(tr(
+                "Write the pattern from a description or from the selected lines (AI)",
+            ))
+            .clicked()
+        {
+            self.open_ai_regex();
+        }
+    }
+
+    fn open_time_range(&mut self) {
+        self.range.open = true;
+        if let Some(a) = &self.range.active {
+            (self.range.from, self.range.to) = (a.from.clone(), a.to.clone());
+        }
+    }
+
+    /// "in column N ×" while Filter looks at one column of a table.
+    fn filter_column_note(&mut self, ui: &mut egui::Ui) {
+        let table = self.docs.get(self.active).is_some_and(|d| d.table);
+        if let (Some(c), true) = (self.search.filter_column, table) {
+            ui.label(
+                RichText::new(trf("in column {n}", &[("n", &(c + 1).to_string())]))
+                    .color(super::theme::info_text(ui)),
+            )
+            .on_hover_text(tr(
+                "Filter looks at this column only (set from a column header's menu)",
+            ));
+            if ui
+                .small_button("×")
+                .on_hover_text(tr("Filter in all columns"))
+                .clicked()
+            {
+                self.search.filter_column = None;
+            }
+        }
+    }
+
+    /// The engine's message points at the error with a caret, so it is shown in full, in
+    /// monospace, while typing.
+    fn regex_error(&mut self, ui: &mut egui::Ui, codec: Codec) {
+        if self.search.query.pattern.is_empty() {
+            return;
+        }
+        if let Err(e) = self.search.matcher(codec) {
+            let color = ui.visuals().error_fg_color;
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(regex_error_text(&e)).monospace().color(color));
+                });
+        }
+    }
+
+    fn active_codec(&self) -> Codec {
+        self.docs
+            .get(self.active)
+            .map(|d| d.buf.codec)
+            .unwrap_or(Codec::utf8())
+    }
+
+    fn find_all_running(&self) -> bool {
+        self.docs
+            .get(self.active)
+            .and_then(|d| d.results.as_ref())
+            .is_some_and(|r| r.is_running())
+    }
+
+    fn run_search_actions(&mut self, act: SearchActions) {
+        if act.close {
             self.search.open = false;
         }
-        if do_cancel {
+        if act.cancel {
             if let Some(r) = self.docs.get(self.active).and_then(|d| d.results.as_ref()) {
                 r.cancel.cancel();
             }
         }
-        if do_all {
+        if act.all {
             self.find_all();
         }
-        if let Some(fwd) = do_next {
+        if let Some(fwd) = act.next {
             self.find_next(fwd);
         }
-        if do_replace {
+        if act.replace {
             self.replace_current();
         }
-        if do_replace_all {
+        if act.replace_all {
             self.replace_all();
         }
-        if do_preview {
+        if act.preview {
             self.replace_preview();
         }
-        if do_filter {
+        if act.filter {
             self.start_filter();
         }
-        if do_mark {
+        if act.mark {
             self.add_mark_from_search();
         }
     }
 
-    /// Virtualized "Find All" results list.
     pub(super) fn results_panel(&mut self, ui: &mut egui::Ui) {
         let font = FontId::monospace(self.settings.font_size.min(14.0));
         let Some(d) = self.docs.get_mut(self.active) else {
