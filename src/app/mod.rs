@@ -3570,11 +3570,11 @@ impl eframe::App for BigTextApp {
         self.frame.push(ms);
         if self.first_frame.is_none() {
             self.first_frame = Some(self.process_start.elapsed());
-            // End X11 launch feedback (the spinning busy cursor from StartupNotify=true) as
-            // soon as the window has drawn its first frame, since winit does not set
+            // End X11 launch feedback (the spinning busy cursor from StartupNotify=true) off the
+            // UI thread as soon as the window has drawn its first frame, since winit does not set
             // `_NET_STARTUP_ID` on X11 windows.
             #[cfg(target_os = "linux")]
-            crate::startup_notify::finish();
+            jobs::spawn("startup-notify", crate::startup_notify::finish);
         }
         if let Some(mut b) = self.bench.take() {
             b.after_frame(self, &ctx, ms);
