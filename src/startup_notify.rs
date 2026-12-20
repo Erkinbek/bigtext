@@ -3,6 +3,8 @@
 //! the startup-notification specification the launcher keeps it going until a timeout (GTK's
 //! is 30 s).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, WindowClass,
@@ -10,8 +12,13 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 /// Tells the desktop that this launch is done, when it started with a startup id on X11.
+/// Safe to call more than once: sends the notification at most once per process.
 pub fn finish() {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::AcqRel) {
         return;
     }
     if let Some(id) = std::env::var("DESKTOP_STARTUP_ID")

@@ -194,14 +194,17 @@ fn send(lock: &Path, start: &StartOptions, activate: bool) -> Reply {
 }
 
 /// Listens for other launches; each request goes to `deliver`. The lock file names this
-/// process and is removed by [`Server::drop`].
+/// process and is removed by [`Server::drop`], which also marks the listener as closing so
+/// any concurrent launch opens its own window instead of being swallowed by a dying process.
 pub struct Server {
     lock: PathBuf,
     token: String,
+    closing: Arc<AtomicBool>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.closing.store(true, Ordering::Release);
         // Only while it is still ours (another window may have taken over).
         if std::fs::read_to_string(&self.lock).is_ok_and(|t| t.contains(&self.token)) {
             let _ = std::fs::remove_file(&self.lock);
@@ -239,8 +242,13 @@ pub fn serve(
     std::fs::write(&temp, format!("{port} {token} {}\n", std::process::id()))?;
     std::fs::rename(&temp, &lock)?;
     let tok = token.clone();
+    let closing = Arc::new(AtomicBool::new(false));
+    let stop = closing.clone();
     bigtext::jobs::spawn("instance", move || {
         for conn in listener.incoming() {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             let Ok(mut s) = conn else { continue };
             let _ = s.set_read_timeout(Some(Duration::from_millis(2000)));
             let mut lines = Vec::new();
@@ -259,13 +267,20 @@ pub fn serve(
                     }
                 }
             }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             if let Some(start) = decode(&lines, &tok) {
                 deliver(start);
                 let _ = s.write_all(b"ok\n");
             }
         }
     });
-    Ok(Server { lock, token })
+    Ok(Server {
+        lock,
+        token,
+        closing,
+    })
 }
 
 /// The channel side of [`serve`] for the app: requests become messages, and `to_front` asks
@@ -466,5 +481,21 @@ mod tests {
         // Set before the reply, which comes after `deliver`.
         assert!(to_front.load(Ordering::Acquire));
         assert!(woken.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_closing_server_removes_lock_and_refuses_late_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("instance.lock");
+        let stale_copy = dir.path().join("stale.lock");
+        let server = serve(lock.clone(), |_| {}).unwrap();
+        std::fs::copy(&lock, &stale_copy).unwrap();
+        drop(server);
+        assert!(!lock.exists());
+        let start = StartOptions {
+            files: vec![(PathBuf::from("/logs/a.log"), None)],
+            ..Default::default()
+        };
+        assert!(!try_send(&stale_copy, &start));
     }
 }

@@ -2514,6 +2514,7 @@ impl BigTextApp {
             (1, ConfirmAction::SaveOverChanged { doc }) => self.save_unchecked(doc),
             (1, ConfirmAction::Exit) => {
                 // The edits are discarded: so are their journals.
+                self.instance = None;
                 self.end_recovery();
                 self.exit_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2693,8 +2694,10 @@ impl BigTextApp {
                     checkbox: None,
                 });
             } else {
+                // Release the single-instance lock immediately so a re-launch while closing
+                // opens a fresh window instead of connecting to this exiting process.
+                self.instance = None;
                 self.end_recovery();
-                self.persist_state();
                 for d in &mut self.docs {
                     d.cancel_jobs();
                     d.watch_cancel.cancel();
@@ -3567,6 +3570,11 @@ impl eframe::App for BigTextApp {
         self.frame.push(ms);
         if self.first_frame.is_none() {
             self.first_frame = Some(self.process_start.elapsed());
+            // End X11 launch feedback (the spinning busy cursor from StartupNotify=true) as
+            // soon as the window has drawn its first frame, since winit does not set
+            // `_NET_STARTUP_ID` on X11 windows.
+            #[cfg(target_os = "linux")]
+            crate::startup_notify::finish();
         }
         if let Some(mut b) = self.bench.take() {
             b.after_frame(self, &ctx, ms);
@@ -3578,6 +3586,8 @@ impl eframe::App for BigTextApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Release the single-instance lock before saving state or tearing down the window.
+        self.instance = None;
         // Written before the process ends, the window's last place too (a save on a worker
         // thread could be cut short); a restart after an update restores this session.
         if self.persist {
