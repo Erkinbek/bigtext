@@ -191,6 +191,21 @@ fn decode_counting_invalid(codec: &Codec, raw: &[u8]) -> (String, u64) {
         let literal = codec.encode(&REPLACEMENT.to_string());
         let mut i = 0;
         while i < raw.len() {
+            if codec.enc.is_multibyte() {
+                // One sequence can decode to two characters (a Big5 letter and its tone mark),
+                // so decode the whole sequence, not just its first character.
+                let l = codec.char_len(&raw[i..]).max(1).min(raw.len() - i);
+                let seq = &raw[i..i + l];
+                let decoded = codec.decode_lossy(seq);
+                if decoded == REPLACEMENT.to_string() && seq != &literal[..] {
+                    out.push(REPLACEMENT);
+                    invalid += 1;
+                } else {
+                    out.push_str(&decoded);
+                }
+                i += l;
+                continue;
+            }
             let (c, l) = codec.decode_char(&raw[i..]);
             let l = l.min(raw.len() - i);
             if c == REPLACEMENT && raw[i..i + l] != literal[..] {
@@ -1069,6 +1084,62 @@ mod tests {
         .unwrap();
         assert_eq!(&out[out.len() - 3..], b"a\nz");
         assert_eq!(out.len(), big.len() - 1);
+    }
+
+    #[test]
+    fn transcode_chinese_encodings() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |t: &TextBuf, enc| {
+            let mut out = Vec::new();
+            let s = transcode_to(t, enc, false, None, &mut out, &CancelToken::new(), None)
+                .unwrap()
+                .unwrap();
+            (out, s.count)
+        };
+        // GBK text saved as UTF-8 and as GB18030.
+        let gbk = Codec::new(Encoding::Gbk, NlByte::Lf, 0);
+        let text = "用户登录成功\r\n第二行：完成\n";
+        let p = dir.path().join("gbk.log");
+        fs::write(&p, gbk.encode(text)).unwrap();
+        let t = open(&p, gbk);
+        let (utf8, missing) = run(&t, Encoding::Utf8);
+        assert_eq!((utf8.as_slice(), missing), (text.as_bytes(), 0));
+        let (gb_bytes, missing) = run(&t, Encoding::Gb18030);
+        let gb = Codec::new(Encoding::Gb18030, NlByte::Lf, 0);
+        assert_eq!((gb.decode_lossy(&gb_bytes), missing), (text.to_string(), 0));
+        // A Unicode source into GBK and GB18030: the emoji is '?' in GBK and four bytes in
+        // GB18030; the Big5 text stays readable in both.
+        let unicode = "中文日志：用户登录成功 😀\n繁體中文測試\n";
+        let p2 = dir.path().join("u8.log");
+        fs::write(&p2, unicode).unwrap();
+        let t2 = open(&p2, Codec::utf8());
+        let (out, missing) = run(&t2, Encoding::Gbk);
+        assert_eq!(missing, 1);
+        assert_eq!(
+            gbk.decode_lossy(&out),
+            "中文日志：用户登录成功 ?\n繁體中文測試\n"
+        );
+        let (out, missing) = run(&t2, Encoding::Gb18030);
+        assert_eq!(missing, 0);
+        assert_eq!(gb.decode_lossy(&out), unicode);
+        let big5 = Codec::new(Encoding::Big5, NlByte::Lf, 0);
+        let traditional = "繁體中文測試：使用者登入成功\n";
+        let p3 = dir.path().join("big5.log");
+        fs::write(&p3, big5.encode(traditional)).unwrap();
+        let t3 = open(&p3, big5);
+        let (utf8, missing) = run(&t3, Encoding::Utf8);
+        assert_eq!((utf8.as_slice(), missing), (traditional.as_bytes(), 0));
+        // The invalid bytes of a legacy source become '?' in GBK and are counted.
+        let p4 = dir.path().join("bad-gbk.log");
+        fs::write(
+            &p4,
+            [gbk.encode("好"), vec![0xFF], gbk.encode("坏")].concat(),
+        )
+        .unwrap();
+        let t4 = open(&p4, gbk);
+        let (out, missing) = run(&t4, Encoding::Gbk);
+        assert_eq!(missing, 1);
+        assert_eq!(gbk.decode_lossy(&out), "好?坏");
     }
 
     /// Bytes not valid in the document's encoding are written as U+FFFD, as the view shows

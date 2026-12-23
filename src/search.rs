@@ -182,6 +182,12 @@ impl Matcher {
         match &self.engine {
             Engine::Literal { finder, len } => {
                 let utf16 = self.codec.enc.is_utf16();
+                // In a legacy multibyte encoding the bytes of a character may contain ASCII
+                // bytes (a trail byte, or a digit of a GB18030 four-byte form), so a raw
+                // match only counts where a character starts. The walk is monotonic with
+                // the candidates, so each byte of the window is looked at once.
+                let multibyte = self.codec.enc.is_multibyte();
+                let mut boundary = 0usize;
                 let mut pos = from;
                 while pos < accept_end && pos < span_end {
                     let Some(i) = finder.find(&hay[pos..span_end]) else {
@@ -194,6 +200,16 @@ impl Matcher {
                     if utf16 && (base + s as u64) % 2 == 1 {
                         pos = s + 1;
                         continue;
+                    }
+                    if multibyte {
+                        while boundary < s {
+                            let l = self.codec.char_len(&hay[boundary..]).max(1);
+                            boundary += l;
+                        }
+                        if boundary != s {
+                            pos = s + 1;
+                            continue;
+                        }
                     }
                     let (sa, ea) = (base + s as u64, base + (s + len) as u64);
                     *last_end = Some(ea);
@@ -244,6 +260,9 @@ impl Matcher {
         last_end: &mut Option<u64>,
         f: &mut dyn FnMut(u64, u64) -> bool,
     ) -> bool {
+        if self.codec.enc.is_multibyte() {
+            return self.find_decoded_mb(re, hay, base, from, accept_end, span_end, last_end, f);
+        }
         let codec = self.codec;
         let accept_end = accept_end.min(span_end + 1);
         // Decode [0, from), [from, accept), [accept, span_end) and remember the UTF-8 boundaries.
@@ -285,6 +304,92 @@ impl Matcher {
             }
             cur_u = u;
             cur_s.min(span_end)
+        };
+        let mut pos = u_from;
+        while pos <= u_end && pos < u_acc {
+            let input = Input::new(text.as_bytes()).range(pos..u_end);
+            let Some(m) = re.search(&input) else { break };
+            let (s, e) = (m.start(), m.end());
+            if s >= u_acc {
+                break;
+            }
+            let ss = base + to_src(s) as u64;
+            let es = base + to_src(e) as u64;
+            if s == e && *last_end == Some(es) {
+                pos = s + utf8_step(text.as_bytes(), s);
+                continue;
+            }
+            *last_end = Some(es);
+            if !f(ss, es) {
+                return false;
+            }
+            pos = e;
+        }
+        true
+    }
+
+    /// [`Matcher::find_decoded`] for GBK, GB18030 and Big5. `hay` starts on a character
+    /// boundary. The bytes are decoded once, and every decoded character keeps the number of
+    /// source bytes it came from (the second character of a Big5 letter-and-mark pair gets
+    /// 0), so offsets in the decoded text map back to the exact source bytes.
+    #[allow(clippy::too_many_arguments)]
+    fn find_decoded_mb(
+        &self,
+        re: &Regex,
+        hay: &[u8],
+        base: u64,
+        from: usize,
+        accept_end: usize,
+        span_end: usize,
+        last_end: &mut Option<u64>,
+        f: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> bool {
+        let codec = self.codec;
+        let span_end = span_end.min(hay.len());
+        let mut widths: Vec<u8> = Vec::with_capacity(span_end);
+        let mut starts: Vec<usize> = Vec::with_capacity(span_end);
+        let mut i = 0usize;
+        while i < span_end {
+            let l = codec.char_len(&hay[i..]).max(1);
+            if i + l > span_end {
+                break;
+            }
+            starts.push(i);
+            widths.push(l as u8);
+            if codec.emits_two_chars(&hay[i..i + l]) {
+                starts.push(i);
+                widths.push(0);
+            }
+            i += l;
+        }
+        let text = codec.decode_lossy(&hay[..i]);
+        debug_assert_eq!(text.chars().count(), widths.len());
+        // Character boundaries in decoded (UTF-8) bytes and in source bytes.
+        let mut u_offsets: Vec<usize> = Vec::with_capacity(widths.len() + 1);
+        let mut s_offsets: Vec<usize> = Vec::with_capacity(widths.len() + 1);
+        u_offsets.push(0);
+        s_offsets.push(0);
+        let mut s_acc = 0usize;
+        for (k, c) in text.chars().enumerate() {
+            s_acc += widths.get(k).copied().unwrap_or(0) as usize;
+            u_offsets.push(u_offsets[k] + c.len_utf8());
+            s_offsets.push(s_acc);
+        }
+        let n = u_offsets.len() - 1;
+        let u_from = (0..n)
+            .find(|&k| starts[k] >= from)
+            .map_or(u_offsets[n], |k| u_offsets[k]);
+        let u_acc = if accept_end > span_end {
+            usize::MAX
+        } else {
+            (0..n)
+                .find(|&k| starts[k] >= accept_end)
+                .map_or(u_offsets[n], |k| u_offsets[k])
+        };
+        let u_end = u_offsets[n];
+        let to_src = |u: usize| -> usize {
+            let k = u_offsets.partition_point(|&x| x <= u).saturating_sub(1);
+            s_offsets[k.min(n)].min(span_end)
         };
         let mut pos = u_from;
         while pos <= u_end && pos < u_acc {
@@ -403,6 +508,12 @@ pub fn search_forward_par_ctx(
 /// parallel search off) to 16: each thread adds two window buffers, so a search holds up to
 /// about (2 x threads + 3) x 17 MB, 190 MB at 4 threads and 600 MB at 16.
 pub fn search_threads(buf: &TextBuf, range: &Range<u64>) -> usize {
+    // The workers start on a fixed byte grid, which can fall inside a multibyte character of
+    // GBK, GB18030 or Big5; those encodings search on the calling thread, where every window
+    // edge is snapped to a character boundary.
+    if buf.codec.enc.is_multibyte() {
+        return 1;
+    }
     static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let threads = *THREADS.get_or_init(|| {
         std::env::var("BIGTEXT_SEARCH_THREADS")
@@ -508,8 +619,19 @@ impl<'a> Scan<'a> {
         // context either (`^` matches at the start of line 1). The end is cut to whole code
         // units: a UTF-16 file of an odd length would otherwise never reach its last window.
         let bom = (buf.codec.bom_len as u64).min(len);
-        let end = align_down(range.end.min(len), unit).max(bom);
-        let start = align_down(range.start.max(bom).min(end), unit);
+        let multibyte = buf.codec.enc.is_multibyte();
+        let raw_end = range.end.min(len);
+        let end = if multibyte {
+            buf.snap_floor(raw_end).max(bom)
+        } else {
+            align_down(raw_end, unit).max(bom)
+        };
+        let raw_start = range.start.max(bom).min(end);
+        let start = if multibyte {
+            buf.snap_char(raw_start).min(end)
+        } else {
+            align_down(raw_start, unit)
+        };
         let overlap = match &m.engine {
             Engine::Literal { len, .. } => (*len as u64).saturating_sub(1),
             Engine::Regex(_) => g.regex_overlap,
@@ -541,7 +663,14 @@ impl<'a> Scan<'a> {
         let grid = self
             .start
             .saturating_add((self.index(pos) + 1).saturating_mul(self.g.window));
-        align_down(grid.min(self.end), self.unit).max(pos.min(self.end))
+        let raw = grid.min(self.end);
+        if self.buf.codec.enc.is_multibyte() {
+            // The window takes every character that starts before the grid line, including
+            // one that begins just before it and ends after it.
+            self.buf.snap_char(raw).min(self.end)
+        } else {
+            align_down(raw, self.unit).max(pos.min(self.end))
+        }
     }
 
     fn is_final(&self, win_end: u64) -> bool {
@@ -549,12 +678,23 @@ impl<'a> Scan<'a> {
     }
 
     fn span_end(&self, win_end: u64) -> u64 {
-        (win_end + self.overlap).min(self.end)
+        let raw = (win_end + self.overlap).min(self.end);
+        if self.buf.codec.enc.is_multibyte() {
+            self.buf.snap_char(raw).min(self.end)
+        } else {
+            raw
+        }
     }
 
     /// Bytes a window from `pos` reads: the span plus [`CTX`] on both sides.
     fn read_range(&self, pos: u64, win_end: u64) -> Range<u64> {
-        let start = align_down(pos.saturating_sub(CTX), self.unit).max(self.bom.min(pos));
+        let want = pos.saturating_sub(CTX);
+        let start = if self.buf.codec.enc.is_multibyte() {
+            self.buf.snap_floor(want)
+        } else {
+            align_down(want, self.unit)
+        };
+        let start = start.max(self.bom.min(pos));
         start..(self.span_end(win_end) + CTX).min(self.len)
     }
 
@@ -1220,12 +1360,24 @@ fn extend_match(
 ) -> Option<(u64, u64)> {
     let len = buf.len();
     let unit = buf.codec.unit() as u64;
-    let mut lim = (s + 4 * g.regex_overlap).min(end);
+    let multibyte = buf.codec.enc.is_multibyte();
+    let snap_lim = |x: u64| -> u64 {
+        if multibyte {
+            buf.snap_char(x).min(end)
+        } else {
+            x
+        }
+    };
+    let mut lim = snap_lim((s + 4 * g.regex_overlap).min(end));
     loop {
         if cancel.is_cancelled() {
             return None;
         }
-        let rs = align_down(s.saturating_sub(CTX), unit);
+        let rs = if multibyte {
+            buf.snap_floor(s.saturating_sub(CTX))
+        } else {
+            align_down(s.saturating_sub(CTX), unit)
+        };
         let hay = buf.read(rs..(lim + CTX).min(len))?;
         let mut found = None;
         let mut le = None;
@@ -1245,7 +1397,7 @@ fn extend_match(
         );
         match found {
             Some((a, b)) if b < lim || lim >= end || lim - s >= g.max_match => return Some((a, b)),
-            Some(_) => lim = (s + (lim - s) * 4).min(end).min(s + g.max_match),
+            Some(_) => lim = snap_lim((s + (lim - s) * 4).min(end).min(s + g.max_match)),
             None => return None,
         }
     }
@@ -1303,9 +1455,22 @@ pub fn matches_in_view(
 ) -> Vec<(u64, u64)> {
     let len = buf.len();
     let unit = buf.codec.unit() as u64;
-    let start = align_down(range.start.saturating_sub(4096), unit);
-    let end = (range.end + 4096).min(len);
-    let rs = align_down(start.saturating_sub(CTX), unit);
+    let multibyte = buf.codec.enc.is_multibyte();
+    let start = if multibyte {
+        buf.snap_floor(range.start.saturating_sub(4096))
+    } else {
+        align_down(range.start.saturating_sub(4096), unit)
+    };
+    let end = if multibyte {
+        buf.snap_floor((range.end + 4096).min(len))
+    } else {
+        (range.end + 4096).min(len)
+    };
+    let rs = if multibyte {
+        buf.snap_floor(start.saturating_sub(CTX))
+    } else {
+        align_down(start.saturating_sub(CTX), unit)
+    };
     let Some(hay) = buf.read(rs..(end + CTX).min(len)) else {
         return Vec::new();
     };
@@ -1384,7 +1549,11 @@ pub fn captures_into(
     let re = m.regex()?;
     let len = buf.len();
     let unit = buf.codec.unit() as u64;
-    let rs = align_down(start.saturating_sub(CTX), unit);
+    let rs = if m.codec.enc.is_multibyte() {
+        buf.snap_floor(start.saturating_sub(CTX))
+    } else {
+        align_down(start.saturating_sub(CTX), unit)
+    };
     let re_end = (end + CTX).min(len);
     let (s, e) = if m.decoded {
         let raw = buf.read(rs..re_end)?;
@@ -2274,5 +2443,98 @@ mod tests {
                 assert_eq!(got, seq[..got.len()]);
             }
         }
+    }
+
+    #[test]
+    fn gbk_literal_regex_and_captures() {
+        let codec = Codec::new(Encoding::Gbk, NlByte::Lf, 0);
+        let text = "2024-05-01 INFO 用户登录成功 user=张三\n2024-05-01 WARN 用户登录失败 user=李四\nERROR 数据库连接超时\n";
+        let data = codec.encode(text);
+        let (_f, t) = buf_with(&data, codec);
+        let m = Matcher::new(&q("用户登录"), codec).unwrap();
+        assert!(m.is_literal());
+        let got = all(&t, &m);
+        assert_eq!(got.len(), 2);
+        for (s, e) in &got {
+            assert_eq!(codec.decode_lossy(&t.read(*s..*e).unwrap()), "用户登录");
+        }
+        let m = Matcher::new(&q("INFO"), codec).unwrap();
+        assert_eq!(all(&t, &m).len(), 1);
+        // Case-insensitive and regex queries run on the decoded text.
+        let mut rq = q("用户登录(成功|失败) user=(\\w+)");
+        rq.regex = true;
+        let m = Matcher::new(&rq, codec).unwrap();
+        assert!(!m.is_literal());
+        let got = all(&t, &m);
+        assert_eq!(got.len(), 2);
+        assert_eq!(group_text(&t, &m, got[0].0, got[0].1, 1).unwrap(), "成功");
+        assert_eq!(group_text(&t, &m, got[0].0, got[0].1, 2).unwrap(), "张三");
+        assert_eq!(group_text(&t, &m, got[1].0, got[1].1, 1).unwrap(), "失败");
+        assert_eq!(group_text(&t, &m, got[1].0, got[1].1, 2).unwrap(), "李四");
+        // A literal search for the decoded text of the second line, through the regex engine
+        // when case does not matter.
+        let mut ci = q("用户登录成功");
+        ci.case_sensitive = false;
+        let m = Matcher::new(&ci, codec).unwrap();
+        assert_eq!(all(&t, &m).len(), 1);
+    }
+
+    #[test]
+    fn gbk_ascii_patterns_do_not_match_inside_characters() {
+        let codec = Codec::new(Encoding::Gbk, NlByte::Lf, 0);
+        // 0x81 0x41 is one GBK character whose second byte is the ASCII letter A.
+        let data = [0x81, b'A', b' ', b'o', b'k', b' ', b'A', b'\n'];
+        assert_eq!(codec.char_len(&data), 2);
+        assert!(!codec
+            .decode_lossy(&data[..2])
+            .contains(crate::encoding::REPLACEMENT));
+        let (_f, t) = buf_with(&data, codec);
+        let m = Matcher::new(&q("A"), codec).unwrap();
+        assert!(m.is_literal());
+        assert_eq!(all(&t, &m), vec![(6, 7)]);
+        let m = Matcher::new(&q("A "), codec).unwrap();
+        assert!(m.is_literal());
+        assert!(all(&t, &m).is_empty());
+        let mut rq = q("A");
+        rq.case_sensitive = false;
+        let m = Matcher::new(&rq, codec).unwrap();
+        assert_eq!(all(&t, &m), vec![(6, 7)]);
+    }
+
+    #[test]
+    fn gbk_search_across_window_boundaries() {
+        let codec = Codec::new(Encoding::Gbk, NlByte::Lf, 0);
+        // A Chinese character straddles the first window's grid line, and a match starts in
+        // the first window and ends in the second.
+        let mut data = vec![b'x'; WINDOW as usize - 1];
+        data.extend_from_slice(&codec.encode("中文日志"));
+        data.extend_from_slice(b"\n");
+        let start = WINDOW - 1;
+        let end = start + codec.encode("中文").len() as u64;
+        let (_f, t) = buf_with(&data, codec);
+        let m = Matcher::new(&q("中文"), codec).unwrap();
+        assert!(m.is_literal());
+        assert_eq!(all(&t, &m), vec![(start, end)]);
+        let mut rq = q("中文.");
+        rq.regex = true;
+        let m = Matcher::new(&rq, codec).unwrap();
+        let got = all(&t, &m);
+        assert_eq!(got, vec![(start, end + 2)]);
+        assert_eq!(group_text(&t, &m, got[0].0, got[0].1, 0).unwrap(), "中文日");
+        // A range starting inside the character begins at the next character.
+        let mut got = Vec::new();
+        let r = search_forward(
+            &t,
+            &m,
+            start + 1..t.len(),
+            &CancelToken::new(),
+            None,
+            |s, e| {
+                got.push((s, e));
+                true
+            },
+        );
+        assert_eq!(r, SearchEnd::Completed);
+        assert!(got.is_empty());
     }
 }

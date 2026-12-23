@@ -800,12 +800,82 @@ impl TextBuf {
     /// Snaps an arbitrary offset forward to a character boundary.
     pub fn snap_char(&self, off: u64) -> u64 {
         let len = self.len();
+        if self.codec.enc.is_multibyte() {
+            return self.mb_boundaries(off.min(len)).1;
+        }
         let unit = self.codec.unit() as u64;
         let off = (off - off % unit).min(len);
         match self.read(off..(off + 4).min(len)) {
             Some(b) => (off + self.codec.snap_forward(&b) as u64).min(len),
             None => off,
         }
+    }
+
+    /// The largest character boundary not after `off`. Exact for the legacy multibyte
+    /// encodings; for the others it is `off` rounded down to a code unit.
+    pub fn snap_floor(&self, off: u64) -> u64 {
+        let len = self.len();
+        let off = off.min(len);
+        if self.codec.enc.is_multibyte() {
+            return self.mb_boundaries(off).0;
+        }
+        let unit = self.codec.unit() as u64;
+        off - off % unit
+    }
+
+    /// Character boundaries around `off` in a legacy multibyte encoding: (largest boundary
+    /// ≤ `off`, smallest boundary ≥ `off`). The stream is decoded forward from the nearest
+    /// byte that cannot be part of a multibyte character, which is where its alignment is
+    /// known again.
+    fn mb_boundaries(&self, off: u64) -> (u64, u64) {
+        let len = self.len();
+        if off == 0 {
+            return (0, 0);
+        }
+        if off >= len {
+            return (len, len);
+        }
+        let enc = self.codec.enc;
+        // The nearest safe byte before `off`; the start of the text is a boundary too.
+        let mut anchor = 0u64;
+        let mut end = off;
+        'search: loop {
+            let start = end.saturating_sub(64 * 1024);
+            let Some(chunk) = self.read(start..end) else {
+                return (off, off);
+            };
+            for (i, &b) in chunk.iter().enumerate().rev() {
+                if enc.is_anchor_byte(b) {
+                    anchor = start + i as u64 + 1;
+                    break 'search;
+                }
+            }
+            if start == 0 {
+                break;
+            }
+            end = start;
+        }
+        let mut p = anchor;
+        while p < off {
+            let read_end = (p + 64 * 1024 + 4).min(len);
+            let Some(hay) = self.read(p..read_end) else {
+                return (off, off);
+            };
+            let mut i = 0usize;
+            while p + (i as u64) < off && i < hay.len() {
+                let l = self.codec.char_len(&hay[i..]).max(1);
+                let next = p + (i + l) as u64;
+                if next > off {
+                    return (p + i as u64, next.min(len));
+                }
+                i += l;
+            }
+            if i == 0 {
+                break;
+            }
+            p += i as u64;
+        }
+        (p.min(len), p.min(len))
     }
 }
 

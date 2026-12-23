@@ -33,9 +33,10 @@ keyboard shortcuts.
   and Cancel); Split file… can compress its parts; on the command line `-o out.gz` and
   `split --gz`.
 - **Encodings**: BOM, UTF-8, UTF-16 LE/BE (with or without BOM), heuristic Windows-1251 /
-  Windows-1252 / ISO-8859-1; File → Reopen with encoding. Invalid bytes show as U+FFFD, control
+  Windows-1252 / ISO-8859-1, and the Chinese encodings GBK (which also reads GB2312), GB18030
+  and Big5, detected automatically; File → Reopen with encoding. Invalid bytes show as U+FFFD, control
   characters and NUL as dim placeholders. **File → Save with encoding** writes a copy in
-  UTF-8 (with or without BOM), UTF-16 LE/BE, Windows-1251/1252 or ISO-8859-1, streaming
+  UTF-8 (with or without BOM), UTF-16 LE/BE, GBK, GB18030, Big5, Windows-1251/1252 or ISO-8859-1, streaming
   (with the line-ending conversion if one is chosen); characters the target cannot represent
   become `?` and are counted in the message. Binary-looking files open as text with a one-click
   **hex view**; **File → Open in hex view…** (or `bigtext --hex FILE`) opens a file straight in

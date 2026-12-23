@@ -1491,7 +1491,8 @@ fn snippet_job(
     );
     let codec = buf.codec;
     let e_vis = e.min(s + 200);
-    let pre_start = s.saturating_sub(60);
+    // Start the leading context on a character boundary so no partial character is shown.
+    let pre_start = buf.snap_char(s.saturating_sub(60));
     let (pre, mid, post) = match (
         buf.read(pre_start..s),
         buf.read(s..e_vis),
@@ -1529,7 +1530,7 @@ fn snippet_job(
             })
             .collect()
     };
-    let pre_s = clean(skip_partial(&codec, &pre));
+    let pre_s = clean(&pre);
     job.append(&pre_s, 0.0, normal.clone());
     job.append(&clean(&mid), 0.0, hl);
     if e_vis < e {
@@ -1538,10 +1539,6 @@ fn snippet_job(
     job.append(&clean(&post), 0.0, normal);
     let _ = rows::TAB_WIDTH;
     job
-}
-
-fn skip_partial<'a>(codec: &Codec, b: &'a [u8]) -> &'a [u8] {
-    &b[codec.snap_forward(b).min(b.len())..]
 }
 
 /// A small "name ▾" button with a menu that sends something to a file, the clipboard or a new

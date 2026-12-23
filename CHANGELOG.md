@@ -5,6 +5,13 @@ All notable changes to BigText. Each release on
 
 ## Unreleased
 
+### Added
+
+- **Chinese encodings**: GBK (which also reads GB2312), GB18030 and Big5 are detected when a file is
+  opened, and can be chosen with File → Reopen with encoding or the encoding menu in the status bar.
+  Search, replace, editing, saving and File → Save with encoding work in them; characters a target
+  cannot represent are written as `?` and counted in the message.
+
 ### Changed
 
 - **Find and Replace is a window** (#39), laid out like EmEditor's: the Find and Replace with

@@ -111,8 +111,7 @@ pub fn seg_start(buf: &TextBuf, p: u64) -> Result<u64, Pending> {
                 break;
             }
         }
-        let i = (m - lo) as usize;
-        let snapped = m + codec.snap_forward(&hay[i..]) as u64;
+        let snapped = buf.snap_char(m);
         if snapped <= p && snapped < len && soft_ok(&codec, &hay, (snapped - lo) as usize) {
             return Ok(snapped);
         }
@@ -147,8 +146,7 @@ pub fn seg_at(buf: &TextBuf, q: u64) -> Result<Seg, Pending> {
     let scan_end = (soft_mult + 8).min(len);
     let hay = read(buf, q..scan_end)?;
     let soft = if soft_mult < len {
-        let i = (soft_mult - q) as usize;
-        let s = soft_mult + codec.snap_forward(&hay[i..]) as u64;
+        let s = buf.snap_char(soft_mult);
         if s < len && soft_ok(&codec, &hay, (s - q) as usize) {
             Some(s)
         } else {
@@ -635,6 +633,32 @@ mod tests {
             }
         }
         check_invariants(&t);
+    }
+
+    #[test]
+    fn long_gbk_and_big5_lines_snap_to_char_boundaries() {
+        for (enc, unit) in [
+            (Encoding::Gbk, "中文日志测试数据"),
+            (Encoding::Big5, "繁體中文測試資料"),
+        ] {
+            let codec = Codec::new(enc, NlByte::Lf, 0);
+            let text = format!("{}\n{}\n", unit.repeat(20_000), unit.repeat(12_000));
+            let data = codec.encode(&text);
+            assert_eq!(codec.decode_lossy(&data), text, "{enc:?}");
+            let (_f, t) = buf_with(&data, codec);
+            let segs = all_segs(&t);
+            assert!(
+                segs.iter().filter(|s| !s.line_start).count() >= 2,
+                "{enc:?}"
+            );
+            for s in &segs {
+                for off in [s.start, s.content_end] {
+                    assert_eq!(t.snap_char(off), off, "{enc:?} boundary at {off}: {s:?}");
+                    assert_eq!(t.snap_floor(off), off, "{enc:?} boundary at {off}: {s:?}");
+                }
+            }
+            check_invariants(&t);
+        }
     }
 
     #[test]

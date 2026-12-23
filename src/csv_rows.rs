@@ -241,15 +241,15 @@ fn soft_pos(buf: &TextBuf, m: u64) -> Result<Option<u64>, Pending> {
         return Ok(None);
     }
     let codec = buf.codec;
-    let unit = codec.unit();
-    let hay = read(buf, m..(m + 16).min(len))?;
-    let mut i = codec.snap_forward(&hay);
+    let unit = codec.unit() as u64;
+    let mut s = buf.snap_char(m);
     for _ in 0..2 {
-        if i < hay.len() && !rows::soft_ok(&codec, &hay, i) {
-            i += unit;
+        let hay = read(buf, s..(s + 16).min(len))?;
+        if hay.is_empty() || rows::soft_ok(&codec, &hay, 0) {
+            break;
         }
+        s += unit;
     }
-    let s = m + i as u64;
     Ok((s < len).then_some(s))
 }
 
