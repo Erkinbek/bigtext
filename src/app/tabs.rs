@@ -234,7 +234,7 @@ impl BigTextApp {
         let mut kept = 0;
         for id in ids {
             match self.docs.iter().find(|d| d.id == id) {
-                Some(d) if d.is_modified() => kept += 1,
+                Some(d) if d.has_unsaved() => kept += 1,
                 Some(_) => self.close_tab(id, false),
                 None => {}
             }
@@ -534,5 +534,53 @@ impl BigTextApp {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::document::{Document, EditKind};
+
+    /// An untitled tab that was typed in and emptied has nothing to save; one with text, and a
+    /// file that was emptied, do.
+    #[test]
+    fn an_emptied_untitled_tab_closes_without_a_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "text").unwrap();
+        let mut app = crate::app::test_app();
+        let has = |app: &crate::app::BigTextApp, id| app.docs.iter().any(|d| d.id == id);
+
+        let mut emptied = Document::untitled(901, 1);
+        emptied.edit(0..0, b"x", EditKind::Typing);
+        emptied.edit(0..1, b"", EditKind::Delete);
+        assert!(emptied.is_modified() && !emptied.has_unsaved());
+        app.docs.push(emptied);
+        app.close_tab(901, false);
+        assert!(app.confirm.is_none() && !has(&app, 901));
+
+        let mut space = Document::untitled(902, 2);
+        space.edit(0..0, b" ", EditKind::Typing);
+        app.docs.push(space);
+        app.close_tab(902, false);
+        assert!(app.confirm.take().is_some() && has(&app, 902));
+
+        let src = bigtext::file::Source::open(&path, bigtext::file::OpenMode::Auto).unwrap();
+        let mut file = Document::loading(903, path);
+        let det = bigtext::encoding::detect(b"text", true);
+        file.install(src.into(), det, None, bigtext::jobs::noop_waker());
+        file.edit(0..4, b"", EditKind::Delete);
+        app.docs.push(file);
+        app.close_tab(903, false);
+        assert!(app.confirm.take().is_some() && has(&app, 903));
+
+        // Close others: the emptied one goes, the two with something to lose stay.
+        let mut emptied = Document::untitled(904, 3);
+        emptied.edit(0..0, b"x", EditKind::Typing);
+        emptied.edit(0..1, b"", EditKind::Delete);
+        app.docs.push(emptied);
+        let keep = app.docs[0].id;
+        app.close_others(keep);
+        assert!(!has(&app, 904) && has(&app, 902) && has(&app, 903));
     }
 }

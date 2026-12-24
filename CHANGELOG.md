@@ -3,6 +3,13 @@
 All notable changes to BigText. Each release on
 [GitHub](https://github.com/Erkinbek/bigtext/releases) has the full notes and the downloads.
 
+## Unreleased
+
+### Fixed
+
+- An untitled tab whose text was all deleted closes without asking to save it, and does not
+  count as unsaved when BigText exits. An emptied file still asks (#50, by @Bountyacaunt).
+
 ## 0.27.1 — 2026-12-24
 
 ### Fixed

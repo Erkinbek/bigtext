@@ -698,6 +698,12 @@ impl Document {
         self.content_state != self.saved_content_state
     }
 
+    /// Whether closing the document loses something. An untitled one whose text was all deleted
+    /// is modified, but there is nothing in it to save.
+    pub fn has_unsaved(&self) -> bool {
+        self.is_modified() && !(self.path.is_none() && self.buf.is_empty())
+    }
+
     pub fn is_ready(&self) -> bool {
         self.state == DocState::Ready
     }

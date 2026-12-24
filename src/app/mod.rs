@@ -2035,7 +2035,7 @@ impl BigTextApp {
         let Some(i) = self.docs.iter().position(|d| d.id == id) else {
             return;
         };
-        if !force && self.docs[i].is_modified() {
+        if !force && self.docs[i].has_unsaved() {
             self.confirm = Some(Confirm {
                 title: i18n::tr("Unsaved changes").into(),
                 message: i18n::trf(
@@ -2713,7 +2713,7 @@ impl BigTextApp {
             return;
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.exit_confirmed {
-            let n = self.docs.iter().filter(|d| d.is_modified()).count();
+            let n = self.docs.iter().filter(|d| d.has_unsaved()).count();
             let case = self.case.dirty && self.case.case.is_some();
             if n > 0 || case {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
