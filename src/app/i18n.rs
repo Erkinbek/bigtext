@@ -73,15 +73,29 @@ impl Lang {
     }
 }
 
+#[cfg(not(test))]
 static LANG: AtomicU8 = AtomicU8::new(0);
+// Tests run side by side: one that changes the language must not change it under another that
+// looks for a text on the screen.
+#[cfg(test)]
+thread_local!(static LANG: AtomicU8 = const { AtomicU8::new(0) });
+
+#[cfg(not(test))]
+fn with_lang<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    f(&LANG)
+}
+#[cfg(test)]
+fn with_lang<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    LANG.with(f)
+}
 
 pub fn set_lang(l: Lang) {
-    LANG.store(l as u8, Ordering::Relaxed);
+    with_lang(|c| c.store(l as u8, Ordering::Relaxed));
 }
 
 pub fn lang() -> Lang {
     Lang::ALL
-        .get(LANG.load(Ordering::Relaxed) as usize)
+        .get(with_lang(|c| c.load(Ordering::Relaxed)) as usize)
         .copied()
         .unwrap_or(Lang::En)
 }
