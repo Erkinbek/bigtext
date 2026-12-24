@@ -1269,6 +1269,170 @@ mod tests {
         }
     }
 
+    /// What a user does to a file, at random, in every encoding, against a model of the text:
+    /// edits, undo and redo, saves, closing and opening again, and crashes. After a crash the
+    /// next start must offer the text as last journaled, also when the crash came in the middle
+    /// of writing the next journal. `BIGTEXT_FUZZ_ROUNDS=50` tries more.
+    #[test]
+    fn random_work_with_saves_and_crashes_loses_nothing() {
+        use crate::app::document::{Document, EditKind};
+        let rounds: u64 = std::env::var("BIGTEXT_FUZZ_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        // An app with the file open and journaling to `dir`; what a crash left is put back.
+        fn start(path: &Path, enc: Encoding, dir: &Path) -> BigTextApp {
+            let mut app = crate::app::test_app();
+            app.start_recovery(Some(dir.to_path_buf()));
+            let forced = (enc.unit() == 1).then_some(enc);
+            let o = crate::app::open_worker(path, forced, OpenMode::Auto).unwrap();
+            assert_eq!(o.detected.codec.enc, enc);
+            let mut d = Document::loading(96, o.path.clone());
+            d.install(o.source, o.detected, None, app.waker.clone());
+            app.docs.push(d);
+            app.active = app.docs.len() - 1;
+            let mut offered = std::mem::take(&mut app.recovery.offered);
+            assert!(offered.len() <= 1);
+            if let Some(j) = offered.pop() {
+                assert!(unchanged(&j));
+                app.recovery.pending.insert(96, j);
+                app.apply_pending_journal();
+                assert!(app.error.is_none(), "{:?}", app.error);
+            }
+            app
+        }
+        fn text(app: &BigTextApp) -> Vec<u8> {
+            let t = app.docs[app.active].buf.snapshot();
+            t.read(0..t.len()).unwrap().into_owned()
+        }
+        for (n, enc) in Encoding::ALL.into_iter().enumerate() {
+            for round in 0..2 * rounds {
+                let mut rng = (n as u64 + 1 + 100 * round).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let mut next = |n: u64| {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 7;
+                    rng ^= rng << 17;
+                    rng % n
+                };
+                let words: [&str; 6] = match enc {
+                    Encoding::Utf8 | Encoding::Utf16Le | Encoding::Utf16Be | Encoding::Gb18030 => {
+                        ["a", "line\n", "юникод ", "中文\r\n", "\u{1f600}", "é,"]
+                    }
+                    Encoding::Gbk => ["a", "line\n", "汉字", "中文\r\n", "数据 ", "1,"],
+                    Encoding::Big5 => ["a", "line\n", "漢字", "中文\r\n", "資料 ", "1,"],
+                    Encoding::Windows1251 => ["a", "line\n", "текст", "да\r\n", "ё ", "1,"],
+                    Encoding::Windows1252 | Encoding::Latin1 => {
+                        ["a", "line\n", "été", "où\r\n", "ß ", "1,"]
+                    }
+                };
+                let codec = Codec::new(enc, NlByte::Lf, 0);
+                let tmp = tempfile::tempdir().unwrap();
+                let path = tmp.path().join("a.txt");
+                let mut first = enc.bom().to_vec();
+                if enc.unit() == 1 {
+                    first.clear();
+                }
+                for i in 0..200 {
+                    first.extend(codec.encode(words[i % 6]));
+                }
+                fs::write(&path, &first).unwrap();
+                let mut crashes = 0;
+                let mut dir = tmp.path().join("journals-0");
+                let mut app = start(&path, enc, &dir);
+                // The texts undo and redo go through, and which one is shown.
+                let (mut texts, mut now) = (vec![first], 0usize);
+                for step in 0..80 {
+                    let at = format!("{} round {round} step {step}", enc.name());
+                    let i = app.active;
+                    match next(20) {
+                        0..=2 => {
+                            app.docs[i].undo();
+                            now = now.saturating_sub(1);
+                        }
+                        3 | 4 => {
+                            app.docs[i].redo();
+                            now = (now + 1).min(texts.len() - 1);
+                        }
+                        // Save.
+                        5 | 6 => {
+                            app.save(false);
+                            let end = Instant::now() + Duration::from_secs(30);
+                            while app.docs[i].save_job.is_some() {
+                                app.poll_messages();
+                                assert!(Instant::now() < end, "{at}: the save did not end");
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            assert!(app.error.is_none(), "{at}: {:?}", app.error);
+                            assert!(fs::read(&path).unwrap() == texts[now], "{at}: on disk");
+                            assert!(!app.docs[i].is_modified(), "{at}");
+                        }
+                        // Save, close, open again.
+                        7 if !app.docs[i].is_modified() => {
+                            app.close_tab(96, false);
+                            assert!(app.confirm.is_none(), "{at}");
+                            app.journal_tick();
+                            app.end_recovery();
+                            app = start(&path, enc, &dir);
+                            (texts, now) = (vec![texts.swap_remove(now)], 0);
+                        }
+                        // A crash: only the files are left, under a process id that is gone.
+                        8 | 9 => {
+                            journal_now(&mut app);
+                            let journaled = app.docs[i].is_modified();
+                            let id = RecoveryState::id(96);
+                            assert_eq!(pieces_path(&dir, &id).exists(), journaled, "{at}");
+                            crashes += 1;
+                            let left = tmp.path().join(format!("journals-{crashes}"));
+                            fs::create_dir(&left).unwrap();
+                            if journaled {
+                                let gone = "4000000001-1";
+                                fs::copy(pieces_path(&dir, &id), pieces_path(&left, gone)).unwrap();
+                                fs::copy(add_path(&dir, &id), add_path(&left, gone)).unwrap();
+                                if next(2) == 0 {
+                                    // In the middle of the next one: typed bytes are in, the
+                                    // piece list is half written.
+                                    let mut f = File::options()
+                                        .append(true)
+                                        .open(add_path(&left, gone))
+                                        .unwrap();
+                                    f.write_all(b"half a word").unwrap();
+                                    fs::write(
+                                        left.join(format!("{gone}.pieces.tmp")),
+                                        "bigtext-journal 1\ntitle=a.t",
+                                    )
+                                    .unwrap();
+                                }
+                            }
+                            dir = left;
+                            app = start(&path, enc, &dir);
+                            assert_eq!(app.docs[app.active].is_modified(), journaled, "{at}");
+                            (texts, now) = (vec![texts.swap_remove(now)], 0);
+                        }
+                        kind => {
+                            let d = &mut app.docs[i];
+                            let (low, len) = (d.min_caret(), d.buf.len());
+                            let a = d.buf.snap_char(low + next(len - low + 1)).max(low);
+                            let span = if kind == 10 { len } else { next(40) };
+                            let b = d.buf.snap_char((a + span).min(len)).max(a);
+                            let new = match kind {
+                                10..=12 => Vec::new(),
+                                _ => codec.encode(words[next(6) as usize]),
+                            };
+                            let mut t = texts[now].clone();
+                            t.splice(a as usize..b as usize, new.iter().copied());
+                            d.edit(a..b, &new, EditKind::Other);
+                            now += 1;
+                            texts.truncate(now);
+                            texts.push(t);
+                        }
+                    }
+                    assert!(text(&app) == texts[now], "{at}: another text");
+                }
+                assert!(crashes > 0);
+            }
+        }
+    }
+
     /// Typing after a save is journaled with as much deleted text kept as there can be.
     #[test]
     fn typing_is_journaled_with_the_most_text_kept() {
