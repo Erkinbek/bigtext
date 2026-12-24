@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn replace(file: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_bigtext-cli"))
@@ -23,21 +23,22 @@ fn a_killed_save_leaves_the_old_file_or_the_new_one() {
     let path = dir.path().join("a.txt");
     let old = "an old line of the file\n".repeat(1_000_000).into_bytes();
     let new = "an newer line of the file\n".repeat(1_000_000).into_bytes();
-    // How long a whole one takes, the slowest of three.
-    let mut whole = Duration::ZERO;
-    for _ in 0..3 {
-        std::fs::write(&path, &old).unwrap();
-        let t = Instant::now();
-        assert!(replace(&path).wait().unwrap().success());
-        whole = whole.max(t.elapsed());
-        assert!(std::fs::read(&path).unwrap() == new, "not replaced");
-    }
+    std::fs::write(&path, &old).unwrap();
+    assert!(replace(&path).wait().unwrap().success());
+    assert!(std::fs::read(&path).unwrap() == new, "not replaced");
+    // Killed later and later, until it was done before the kill a few times: how long a save
+    // takes differs a lot from one to the next on a busy disk.
     let (mut kept, mut replaced, mut cut) = (0, 0, 0);
-    const N: u32 = 40;
-    for i in 0..N {
+    let (mut delay, mut step) = (Duration::ZERO, Duration::from_millis(2));
+    for i in 0..300 {
+        if replaced == 5 {
+            break;
+        }
         std::fs::write(&path, &old).unwrap();
         let mut child = replace(&path);
-        std::thread::sleep(whole * i / (N - 5));
+        std::thread::sleep(delay);
+        delay += step;
+        step = step * 21 / 20;
         let _ = child.kill();
         child.wait().unwrap();
         let now = std::fs::read(&path).unwrap();
@@ -55,6 +56,6 @@ fn a_killed_save_leaves_the_old_file_or_the_new_one() {
             }
         }
     }
-    println!("{kept} kept, {replaced} replaced, {cut} killed while writing; whole {whole:?}");
+    println!("{kept} kept, {replaced} replaced, {cut} killed while writing; last after {delay:?}");
     assert!(kept > 0 && replaced > 0);
 }
