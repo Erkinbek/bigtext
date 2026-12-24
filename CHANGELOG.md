@@ -9,6 +9,8 @@ All notable changes to BigText. Each release on
 
 - An untitled tab whose text was all deleted closes without asking to save it, and does not
   count as unsaved when BigText exits. An emptied file still asks (#50, by @Bountyacaunt).
+- In a small window the notice after a save or an export no longer covers the line, selection and
+  other fields on the left of the status bar; its buttons move into an **Open…** menu.
 
 ## 0.27.1 — 2026-12-24
 

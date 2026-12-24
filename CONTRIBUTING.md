@@ -203,6 +203,8 @@ cargo test --lib update -- --ignored # downloads and unpacks the latest release 
 BIGTEXT_FUZZ_ROUNDS=50 cargo test --release --lib robustness
                                      # random and broken input for the file parsers and compressed
                                      # files, 50 times as many
+BIGTEXT_FUZZ_ROUNDS=50 cargo test --release --bin bigtext random_work   # edits, saves, crashes
+cargo test --test kill_save          # bigtext-cli killed in the middle of a save
 target/release/bigtext --self-test --report report.txt [--screenshot shots/x.png]
                                      # GUI checks with synthetic mouse/keyboard/clipboard input; PASS/FAIL per check in the report
 scripts/gen-testfiles.ps1            # or scripts/gen-testfiles.sh; -SkipBig / --skip-big avoids the 10 GB file

@@ -11,6 +11,7 @@ use bigtext::jobs::{self, CancelToken, Progress};
 use bigtext::save;
 
 use super::{BigTextApp, Msg};
+use crate::menus;
 
 pub struct Task {
     pub id: u64,
@@ -61,6 +62,9 @@ pub struct Notice {
 }
 
 pub const NOTICE_TIME: Duration = Duration::from_secs(12);
+
+/// The least width a notice's text is cut to in the status bar.
+const MIN_NOTICE: f32 = 48.0;
 
 /// Streams into a temp file next to `target` and moves it into place when `write` succeeds;
 /// a `.gz`, `.zst`, `.xz` or `.bz2` target is compressed on the way. `write` returns the notice
@@ -264,24 +268,58 @@ impl BigTextApp {
                 if ui.small_button("×").clicked() {
                     clear = true;
                 }
+                // Only the room the fields after it leave (measured last frame): a long notice
+                // pushed them over the line and column on the left. Cut, it shows whole on hover.
+                let gap = ui.spacing().item_spacing.x;
+                let fields_w = self.status_seen.fields_w;
+                let room = |ui: &egui::Ui| ui.available_width() - fields_w - 2.0 * gap;
                 if let Some(p) = &n.open {
-                    if ui.small_button(super::i18n::tr("Show in folder")).clicked() {
+                    let labels = ["Show in folder", "Open"].map(super::i18n::tr);
+                    let buttons_w: f32 = labels
+                        .iter()
+                        .map(|l| {
+                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let g = ui.painter().layout_no_wrap(
+                                l.to_string(),
+                                font,
+                                egui::Color32::WHITE,
+                            );
+                            g.size().x + 2.0 * ui.spacing().button_padding.x + gap
+                        })
+                        .sum();
+                    let (mut show, mut file) = (false, false);
+                    if room(ui) >= buttons_w + MIN_NOTICE {
+                        show = ui.small_button(labels[0]).clicked();
+                        file = ui.small_button(labels[1]).clicked();
+                    } else {
+                        // A small window: the buttons, and the whole text, in a menu.
+                        let more = egui::Button::new(format!("{}…", labels[1])).small();
+                        menus::custom_button(ui, more, |ui| {
+                            ui.set_max_width(320.0);
+                            ui.label(&n.text);
+                            ui.separator();
+                            show = ui.button(labels[0]).clicked();
+                            file = ui.button(labels[1]).clicked();
+                        });
+                    }
+                    if show {
                         reveal = Some(p.clone());
                     }
-                    if ui.small_button(super::i18n::tr("Open")).clicked() {
+                    if file {
                         open = Some(p.clone());
                         clear = true;
                     }
                 }
-                // Only the room the fields after it leave (measured last frame): a long notice
-                // pushed them over the line and column on the left. Cut, it shows whole on hover.
-                let room = ui.available_width()
-                    - self.status_seen.fields_w
-                    - 2.0 * ui.spacing().item_spacing.x;
                 let text = egui::RichText::new(&n.text).color(super::theme::ok_text(ui));
-                ui.allocate_ui(egui::vec2(room.max(48.0), ui.available_height()), |ui| {
-                    ui.add(egui::Label::new(text).truncate());
-                });
+                let room = room(ui);
+                if room >= MIN_NOTICE {
+                    ui.allocate_ui(egui::vec2(room, ui.available_height()), |ui| {
+                        ui.add(egui::Label::new(text).truncate());
+                    });
+                } else if n.open.is_none() {
+                    ui.label(egui::RichText::new("…").color(super::theme::ok_text(ui)))
+                        .on_hover_text(&n.text);
+                }
                 ui.separator();
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
