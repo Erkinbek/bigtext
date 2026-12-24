@@ -89,7 +89,7 @@ jobs:
       # translations) live in the `bigtext` binary, not in the library.
       - name: Unit tests
         if: matrix.test
-        run: cargo test --lib --bins --target ${{ matrix.target }}
+        run: cargo test --lib --bins --test kill_save --target ${{ matrix.target }}
 
       - name: Build release binaries
         run: cargo build --release --bins --target ${{ matrix.target }}
@@ -148,6 +148,25 @@ jobs:
         run: |
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           bash packaging/macos/build-app.sh "$version" target/${{ matrix.target }}/release "dist/bigtext-${{ matrix.name }}.app.zip"
+
+      # The window driven by its own test (src/self_test.rs), as in the self-test job on Linux.
+      # On trial: a failure here only warns until it has proved steady on GitHub's Macs.
+      - name: GUI self-test (macOS, on trial)
+        if: matrix.name == 'macos-arm64'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          mkdir -p self-test
+          cd self-test
+          ../target/${{ matrix.target }}/release/bigtext --self-test > app.log 2>&1 &
+          bash ../scripts/ci-self-test.sh $!
+
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.name == 'macos-arm64'
+        with:
+          name: self-test-macos
+          path: self-test/*.*
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
@@ -254,6 +273,53 @@ jobs:
         with:
           name: appimage-test-screenshot
           path: shot.png
+          if-no-files-found: ignore
+
+  # The window itself: BigText runs its GUI self-test (typing, menus, saving, tables, ...) on a
+  # virtual screen, as a normal user, since root may write to read-only files. One failed check
+  # fails the job. The CJK font is for the check of the Traditional Chinese interface.
+  self-test:
+    name: self-test
+    needs: build
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: bigtext-linux-x64
+          path: dist
+
+      - name: Virtual screen and fonts
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              --no-install-recommends xvfb xauth libgl1-mesa-dri libgl1 libegl1 libxkbcommon0 \
+              libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core fonts-noto-cjk \
+              >/dev/null; then break; fi
+            [ "$attempt" = 5 ] && exit 1
+            echo "apt failed (attempt $attempt), retrying in $((attempt * 30)) s"
+            sleep $((attempt * 30))
+          done
+
+      - name: GUI self-test
+        run: |
+          useradd -m tester
+          mkdir -p /home/tester/run
+          tar -xzf dist/bigtext-linux-x64.tar.gz -C /home/tester
+          cp scripts/ci-self-test.sh /home/tester/
+          chown -R tester /home/tester
+          su tester -c 'cd ~/run && xvfb-run -a -s "-screen 0 1600x1000x24" bash -c "
+            ../bigtext-linux-x64/bigtext --self-test > app.log 2>&1 &
+            bash ../ci-self-test.sh \$!"'
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: self-test-linux
+          path: /home/tester/run/*.*
           if-no-files-found: ignore
 
   # A pushed tag (v0.1.0, ...) publishes a GitHub release. Asset names carry no version so the
