@@ -11,6 +11,15 @@ All notable changes to BigText. Each release on
   count as unsaved when BigText exits. An emptied file still asks (#50, by @Bountyacaunt).
 - In a small window the notice after a save or an export no longer covers the line, selection and
   other fields on the left of the status bar; its buttons move into an **Open…** menu.
+- **Saving through a symbolic link keeps the link.** Save As, exports and `bigtext-cli` (`-o`,
+  `--in-place`) put a new file in the link's place and left the linked file with the old text.
+  (Ctrl+S in a file opened through a link was right already.)
+- **Linux and macOS: a saved file keeps its owner and group.** A user's or a service's file saved
+  by root became root's, so the service could lose access to it; a file shared by a group lost the
+  group.
+- Linux and macOS: a full disk, a used-up quota and a read-only disk are named when a save fails,
+  and a disk or network error is no longer reported as "Access denied". `-o /dev/null` and other
+  devices are refused; as root, the device was replaced with a file.
 
 ## 0.27.1 — 2026-12-24
 
