@@ -3,14 +3,10 @@
 All notable changes to BigText. Each release on
 [GitHub](https://github.com/Erkinbek/bigtext/releases) has the full notes and the downloads.
 
-## Unreleased
+## 0.27.2 — 2026-12-24
 
 ### Fixed
 
-- An untitled tab whose text was all deleted closes without asking to save it, and does not
-  count as unsaved when BigText exits. An emptied file still asks (#50, by @Bountyacaunt).
-- In a small window the notice after a save or an export no longer covers the line, selection and
-  other fields on the left of the status bar; its buttons move into an **Open…** menu.
 - **Windows: a save cut off at its very last step no longer leaves the file missing.** When BigText
   was killed in the moment the new file took the old one's place, there was no file under that name,
   only two temporary ones beside it with the old and the new text. (Disks without hard links, such
@@ -24,6 +20,10 @@ All notable changes to BigText. Each release on
 - Linux and macOS: a full disk, a used-up quota and a read-only disk are named when a save fails,
   and a disk or network error is no longer reported as "Access denied". `-o /dev/null` and other
   devices are refused; as root, the device was replaced with a file.
+- An untitled tab whose text was all deleted closes without asking to save it, and does not
+  count as unsaved when BigText exits. An emptied file still asks (#50, by @Bountyacaunt).
+- In a small window the notice after a save or an export no longer covers the line, selection and
+  other fields on the left of the status bar; its buttons move into an **Open…** menu.
 
 ## 0.27.1 — 2026-12-24
 
