@@ -11,6 +11,10 @@ All notable changes to BigText. Each release on
   count as unsaved when BigText exits. An emptied file still asks (#50, by @Bountyacaunt).
 - In a small window the notice after a save or an export no longer covers the line, selection and
   other fields on the left of the status bar; its buttons move into an **Open…** menu.
+- **Windows: a save cut off at its very last step no longer leaves the file missing.** When BigText
+  was killed in the moment the new file took the old one's place, there was no file under that name,
+  only two temporary ones beside it with the old and the new text. (Disks without hard links, such
+  as FAT, still have that moment.)
 - **Saving through a symbolic link keeps the link.** Save As, exports and `bigtext-cli` (`-o`,
   `--in-place`) put a new file in the link's place and left the linked file with the old text.
   (Ctrl+S in a file opened through a link was right already.)

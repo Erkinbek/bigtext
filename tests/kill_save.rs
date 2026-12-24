@@ -41,7 +41,7 @@ fn a_killed_save_leaves_the_old_file_or_the_new_one() {
         step = step * 21 / 20;
         let _ = child.kill();
         child.wait().unwrap();
-        let now = std::fs::read(&path).unwrap();
+        let now = std::fs::read(&path).unwrap_or_else(|e| panic!("run {i}: the file is gone: {e}"));
         if now == old {
             kept += 1;
         } else {

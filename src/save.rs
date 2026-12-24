@@ -777,10 +777,22 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
         v.push(0);
         v
     }
-    if !target.exists() {
+    let Ok(meta) = fs::metadata(target) else {
         return rename_retry(temp, target).map_err(|e| describe(&e, target));
+    };
+    let failed = |code: u32| describe(&io::Error::from_raw_os_error(code as i32), target);
+    if meta.permissions().readonly() {
+        return Err(failed(5));
     }
-    // ReplaceFileW always gets a backup name so a half-finished replace can be undone.
+    // ReplaceFileW gives the new file the attributes, ACLs, streams and creation time of the old
+    // one, but in two renames: between them there is no file under the name, and a process killed
+    // there leaves none. So it works on a second name (a hard link) of the old file, and then one
+    // rename, which is atomic, puts the result in place. FAT and some network shares have no hard
+    // links: there it works on the file itself.
+    let link = temp.with_extension("link.tmp");
+    let linked = fs::hard_link(target, &link).is_ok();
+    let replaced: &Path = if linked { &link } else { target };
+    // It always gets a backup name so a half-finished replace can be undone.
     let user_bak = backup_path_for(target);
     let internal_bak = temp.with_extension("bak.tmp");
     let bak = if backup {
@@ -791,7 +803,7 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
     if backup && bak.exists() {
         let _ = fs::remove_file(&bak);
     }
-    let (wt, wr, wb) = (wide(target), wide(temp), wide(&bak));
+    let (wt, wr, wb) = (wide(replaced), wide(temp), wide(&bak));
     let mut last = 0u32;
     for attempt in 0..40 {
         // REPLACEFILE_IGNORE_MERGE_ERRORS = 2
@@ -806,16 +818,32 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
             )
         };
         if ok != 0 {
-            if !backup {
+            let moved = if linked {
+                rename_retry(&link, target)
+            } else {
+                Ok(())
+            };
+            if moved.is_err() {
+                // The old file is still in place, under the backup's name too.
+                let _ = fs::remove_file(&link);
+                let _ = fs::remove_file(&bak);
+            } else if !backup {
                 let _ = fs::remove_file(&internal_bak);
             }
-            return Ok(());
+            return moved.map_err(|e| {
+                // A rename onto a file open elsewhere says "access denied"; opening it to be
+                // renamed tells that it is in use.
+                use std::os::windows::fs::OpenOptionsExt;
+                const DELETE: u32 = 0x0001_0000;
+                let open = File::options().access_mode(DELETE).open(target);
+                describe(&open.err().unwrap_or(e), target)
+            });
         }
         last = unsafe { GetLastError() };
         match last {
             // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: original was moved to the backup name. Restore it.
             1177 => {
-                let _ = fs::rename(&bak, target);
+                let _ = fs::rename(&bak, replaced);
                 break;
             }
             // Sharing violation, access denied (scanners), unable to remove replaced, mapped file.
@@ -825,7 +853,10 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
             _ => break,
         }
     }
-    Err(describe(&io::Error::from_raw_os_error(last as i32), target))
+    if linked {
+        let _ = fs::remove_file(&link);
+    }
+    Err(failed(last))
 }
 
 #[cfg(windows)]
@@ -1416,6 +1447,58 @@ mod tests {
         .unwrap();
         assert_eq!(mode(&temp) & 0o111, 0);
         fs::remove_file(&temp).unwrap();
+    }
+
+    /// What a file has besides its text (creation time, attributes, streams) stays, nothing is
+    /// left beside it, and a file that is read-only or open elsewhere is not touched.
+    #[cfg(windows)]
+    #[test]
+    fn windows_replace_keeps_the_rest_of_the_file() {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let stream = dir.path().join("a.txt:note");
+        let files = || fs::read_dir(dir.path()).unwrap().count();
+        fs::write(&path, b"old").unwrap();
+        let streams = fs::write(&stream, b"kept").is_ok();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let before = fs::metadata(&path).unwrap();
+        let put = |text: &[u8], backup| {
+            let temp = temp_path_for(&path);
+            fs::write(&temp, text).unwrap();
+            finalize(&temp, &path, backup)
+        };
+        put(b"new", false).unwrap();
+        assert_eq!((fs::read(&path).unwrap(), files()), (b"new".to_vec(), 1));
+        let now = fs::metadata(&path).unwrap();
+        assert_eq!(now.creation_time(), before.creation_time());
+        assert_eq!(now.file_attributes(), before.file_attributes());
+        if streams {
+            assert_eq!(fs::read(&stream).unwrap(), b"kept");
+        }
+        // With a backup, twice: the second one replaces the first.
+        put(b"new 2", true).unwrap();
+        put(b"new 3", true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new 3");
+        assert_eq!(fs::read(backup_path_for(&path)).unwrap(), b"new 2");
+        assert_eq!(files(), 2);
+        // Open in a program that shares it only for reading.
+        let held = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let e = put(b"lost", false).unwrap_err();
+        assert!(e.contains("in use"), "{e}");
+        drop(held);
+        let mut perm = fs::metadata(&path).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&path, perm.clone()).unwrap();
+        assert!(put(b"lost", false).unwrap_err().contains("Access denied"));
+        assert_eq!((fs::read(&path).unwrap(), files()), (b"new 3".to_vec(), 2));
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(&path, perm).unwrap();
     }
 
     /// A save through a symbolic link (also a chain, a relative one, one to a missing file)
