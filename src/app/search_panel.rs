@@ -331,56 +331,46 @@ impl BigTextApp {
         if self.search.history.first() != Some(&self.search.query.pattern) {
             self.search.remember();
         }
-        let d = &self.docs[self.active];
-        // Fast path: complete results for the same query and version.
-        if let Some(r) = &d.results {
-            let g = r.data.lock().unwrap();
-            if g.done
-                && !g.capped
-                && r.query == self.search.query
-                && r.version == d.version
-                && r.range == (0..d.buf.len())
-            {
-                let v = &g.matches;
-                if v.is_empty() {
-                    self.search.status = tr("No matches").into();
-                    return;
-                }
-                let idx = if forward {
-                    let mut i = v.partition_point(|&(ms, _)| ms < from);
-                    // Step over an empty match sitting exactly at the caret.
-                    if i < v.len() && v[i] == (s, e) {
-                        i += 1;
-                    }
-                    if i < v.len() {
-                        i
-                    } else {
-                        0
-                    }
-                } else {
-                    let i = v.partition_point(|&(ms, _)| ms < from);
-                    if i > 0 {
-                        i - 1
-                    } else {
-                        v.len() - 1
-                    }
-                };
-                let (ms, me) = v[idx];
-                drop(g);
-                let d = &mut self.docs[self.active];
-                d.select(ms, me);
-                d.view.center();
-                // The counter next to the find field shows "i of n".
-                d.last_found = Some((ms, me));
-                self.search.status.clear();
-                return;
-            }
-        }
-        self.start_match_count();
         let d = &mut self.docs[self.active];
+        let skip_empty = s == e
+            && d.last_found == Some((s, e))
+            && d.last_find_query.as_ref().is_some_and(|(version, query)| {
+                *version == d.version && *query == self.search.query
+            });
+        d.last_find_query = Some((d.version, self.search.query.clone()));
+        d.last_found = None;
         if let Some(j) = d.find_job.take() {
             j.cancel.cancel();
         }
+        // Fast path: complete results for the same query and version.
+        if let Some(data) = self.complete_results() {
+            let g = data.lock().unwrap();
+            let v = &g.matches;
+            if v.is_empty() {
+                self.search.status = tr("No matches").into();
+                return;
+            }
+            let i = v.partition_point(|&(ms, _)| ms < from);
+            let idx = if forward {
+                let step = skip_empty && v.get(i) == Some(&(s, e));
+                (i + usize::from(step)) % v.len()
+            } else if i > 0 {
+                i - 1
+            } else {
+                v.len() - 1
+            };
+            let (ms, me) = v[idx];
+            drop(g);
+            let d = &mut self.docs[self.active];
+            d.select(ms, me);
+            d.view.center();
+            // The counter next to the find field shows "i of n".
+            d.last_found = Some((ms, me));
+            self.search.status.clear();
+            return;
+        }
+        self.start_match_count();
+        let d = &mut self.docs[self.active];
         let cancel = CancelToken::new();
         d.find_job = Some(FindJob {
             cancel: cancel.clone(),
@@ -390,7 +380,6 @@ impl BigTextApp {
         let id = d.id;
         let tx = self.tx.clone();
         let waker = self.waker.clone();
-        let sel_is_empty = s == e;
         // Over SSH: grep on the server finds the next match from the caret.
         if let Some(file) = d
             .remote_ssh
@@ -449,11 +438,11 @@ impl BigTextApp {
             let len = snap.len();
             let mut wrapped = false;
             let found = if forward {
-                let first = |range: Range<u64>| {
+                let first = |range: Range<u64>, skip_empty: bool| {
                     let mut f = None;
                     search::search_forward(&snap, &m, range, &cancel, None, |a, b| {
-                        // Skip an empty match exactly at the caret when nothing is selected.
-                        if a == b && a == from && sel_is_empty && a != 0 {
+                        // Once wrapped, even the only empty match can be selected again.
+                        if skip_empty && (a, b) == (from, from) {
                             return true;
                         }
                         f = Some((a, b));
@@ -461,9 +450,9 @@ impl BigTextApp {
                     });
                     f
                 };
-                first(from..len).or_else(|| {
+                first(from..len, skip_empty).or_else(|| {
                     wrapped = true;
-                    first(0..(from + m.overlap()).min(len))
+                    first(0..(from + m.overlap()).min(len), false)
                 })
             } else {
                 search::search_backward(&snap, &m, 0, from, &cancel).or_else(|| {
@@ -1246,11 +1235,17 @@ impl BigTextApp {
             }
         };
         let (snap, id, name) = (d.buf.snapshot(), d.id, d.title.clone());
+        // Filter finds matches inside this exact range, then expands each hit to a whole line.
+        let spec = bigtext::filter::FilterSpec {
+            range: Some((r.range.start, r.range.end)),
+            ..Default::default()
+        };
+        let bytes = r.range.end.saturating_sub(r.range.start);
         match to {
             SendTo::File => {
-                self.save_lines_dialog(snap, m, Default::default(), Vec::new(), &name);
+                self.save_lines_dialog(snap, m, spec, Vec::new(), &name);
             }
-            SendTo::Clipboard => self.copy_lines(snap, m, Default::default(), Vec::new(), id),
+            SendTo::Clipboard => self.copy_lines(snap, m, spec, Vec::new(), id),
             SendTo::NewTab => {
                 let file = lines_file_name(d);
                 let title = trf(
@@ -1268,11 +1263,11 @@ impl BigTextApp {
                     &file,
                     title,
                     move |w, progress, cancel| {
-                        progress.set_total(snap.len());
+                        progress.set_total(bytes);
                         Ok(bigtext::filter::write_lines_to(
                             &snap,
                             &m,
-                            Default::default(),
+                            spec,
                             &[],
                             w,
                             cancel,
@@ -1589,6 +1584,121 @@ fn lines_file_name(d: &Document) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn search_app(text: &str, pattern: &str) -> BigTextApp {
+        let mut app = crate::app::test_app();
+        let mut doc = Document::untitled(1, 1);
+        doc.insert_text(text);
+        doc.select(0, 0);
+        app.docs = vec![doc];
+        app.active = 0;
+        app.search.query = Query {
+            pattern: pattern.into(),
+            regex: true,
+            ..Default::default()
+        };
+        app
+    }
+
+    fn next(app: &mut BigTextApp) -> (u64, u64) {
+        app.find_next(true);
+        if app.docs[0].find_job.is_some() {
+            let Msg::Found {
+                doc,
+                version,
+                found,
+                wrapped,
+            } = app.rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("expected a find result");
+            };
+            app.on_found(doc, version, found, wrapped);
+        }
+        app.docs[0].last_found.expect("expected a match")
+    }
+
+    fn set_results(app: &mut BigTextApp, data: ResultsData) {
+        let d = &mut app.docs[0];
+        d.results = Some(SearchResults {
+            query: app.search.query.clone(),
+            version: d.version,
+            range: 0..d.buf.len(),
+            data: Arc::new(Mutex::new(data)),
+            cancel: CancelToken::new(),
+            progress: Progress::new(d.buf.len()),
+        });
+    }
+
+    #[test]
+    fn find_next_ignores_incomplete_results() {
+        for (end, error, matches) in [
+            (SearchEnd::Cancelled, None, vec![]),
+            (SearchEnd::Cancelled, None, vec![(0, 3)]),
+            (SearchEnd::Unavailable, None, vec![]),
+            (SearchEnd::Completed, Some("server error".into()), vec![]),
+        ] {
+            let mut app = search_app("hit\nhit", "hit");
+            app.docs[0].select(0, 3);
+            set_results(
+                &mut app,
+                ResultsData {
+                    done: true,
+                    end: Some(end),
+                    error,
+                    matches,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(next(&mut app), (4, 7));
+        }
+    }
+
+    #[test]
+    fn complete_results_step_through_anchors_without_a_worker() {
+        let mut app = search_app("a\nb", "^");
+        set_results(
+            &mut app,
+            ResultsData {
+                done: true,
+                end: Some(SearchEnd::Completed),
+                matches: vec![(0, 0), (2, 2)],
+                ..Default::default()
+            },
+        );
+        for pos in [0, 2, 0] {
+            app.find_next(true);
+            assert!(app.docs[0].find_job.is_none());
+            assert_eq!(app.docs[0].last_found, Some((pos, pos)));
+        }
+    }
+
+    #[test]
+    fn find_next_steps_over_an_anchor_only_after_finding_it() {
+        let mut app = search_app("a\nb", "^");
+        assert_eq!(next(&mut app), (0, 0));
+        assert_eq!(next(&mut app), (2, 2));
+        assert_eq!(next(&mut app), (0, 0));
+        app.search.query.pattern = r"\A".into();
+        assert_eq!(next(&mut app), (0, 0));
+        assert!(app.search.status.is_empty());
+        assert_eq!(next(&mut app), (0, 0));
+        assert_eq!(app.search.status, tr("Wrapped around"));
+    }
+
+    #[test]
+    fn matching_lines_searches_the_selection_and_copies_whole_lines() {
+        let mut app = search_app("hit outside\nin hit line\nhit outside", "hit");
+        app.docs[0].select(5, 18);
+        app.search.in_selection = true;
+        app.find_all();
+        app.docs[0].select(0, 0);
+        app.send_found_lines(SendTo::Clipboard);
+        let Msg::Copied { result, .. } = app.rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected copied lines");
+        };
+        assert_eq!(result.unwrap(), "in hit line\n");
+    }
 
     #[test]
     fn regex_error_keeps_the_caret_under_the_error() {

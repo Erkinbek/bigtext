@@ -2194,36 +2194,52 @@ pub fn run(r: &mut Run, call: &Call) -> Result<Output, String> {
         Call::ReplaceAll { pat, with } => replace_preview(r, pat.query(), with.clone(), false)?,
         Call::DeleteLines { pat } => replace_preview(r, delete_query(pat), String::new(), true)?,
         Call::ReplaceLines { start, end, text } => {
-            let a = start_of_line(buf, *start)?;
-            let lines = lines_from(buf, a, end - start + 1);
-            let Some(&(_, b, _)) = lines.last() else {
-                return Err(format!("the file has no line {start}"));
+            // Reading a sample may clip a long line. An edit needs exact boundaries.
+            const LIMIT: u64 = 1 << 20;
+            let Some((off, true)) = buf.line_start(start.saturating_sub(1)) else {
+                return Err(format!("cannot locate line {start} exactly"));
             };
-            if b - a > 1 << 20 {
+            let a = off.max(buf.codec.bom_len as u64);
+            if a >= buf.len() || end < start || *start == 0 {
+                return Err(format!("the file has no line {start}"));
+            }
+            let bytes = buf
+                .read(a..buf.len().min(a + LIMIT))
+                .ok_or("could not read the lines to replace")?;
+            let mut size = 0;
+            let mut n = 0;
+            while n <= end - start && size < bytes.len() {
+                size = match buf.codec.find_nl(&bytes[size..], a + size as u64) {
+                    Some(i) => size + i + buf.codec.unit(),
+                    None if a + bytes.len() as u64 == buf.len() => bytes.len(),
+                    None => break,
+                };
+                n += 1;
+            }
+            let b = a + size as u64;
+            if n <= end - start && b < buf.len() {
                 return Err("those lines are too long to replace this way; use replace_all".into());
             }
-            let old = buf
-                .read(a..b)
-                .map(|x| buf.codec.decode_lossy(&x))
-                .unwrap_or_default();
+            let old = buf.codec.decode_lossy(&bytes[..size]);
             // The new lines end with the old ones' line break when the old ones had one.
             let nl = if old.ends_with("\r\n") {
                 "\r\n"
             } else if old.ends_with('\n') {
                 "\n"
+            } else if old.ends_with('\r') {
+                "\r"
             } else {
                 ""
             };
             let mut new = text.replace("\r\n", "\n");
-            if nl == "\r\n" {
-                new = new.replace('\n', "\r\n");
+            if !nl.is_empty() && nl != "\n" {
+                new = new.replace('\n', nl);
             }
             if !new.is_empty() && !nl.is_empty() && !new.ends_with(nl) {
                 new.push_str(nl);
             }
             let preview: Vec<(u64, String, String)> =
                 vec![(*start, clip_block(&old), clip_block(&new))];
-            let n = lines.len() as u64;
             let v = json!({"lines_to_replace": n, "status": "waiting for the user to confirm"});
             let mut o = Output::new(v, "{n} lines to change", Some(n));
             o.lines = vec![*start];

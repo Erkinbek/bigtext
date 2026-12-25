@@ -478,12 +478,18 @@ impl BigTextApp {
         Ok(())
     }
 
+    /// Also matches a tab that is still connecting. Titles omit parts of the address.
+    fn in_place_tab(&self, addr: &str) -> Option<usize> {
+        self.docs
+            .iter()
+            .position(|d| d.path.is_none() && d.temporary && d.remote_addr.as_deref() == Some(addr))
+    }
+
     /// A tab for `src` read in place; it fills when the connection is made and the first
     /// megabyte is read.
     fn open_in_place(&mut self, src: Source) {
-        if let Some(i) = self.docs.iter().position(|d| {
-            d.path.is_none() && d.temporary && d.title == src.title() && d.buf.source.is_remote()
-        }) {
+        let addr = src.to_address();
+        if let Some(i) = self.in_place_tab(&addr) {
             self.active = i;
             return;
         }
@@ -503,7 +509,7 @@ impl BigTextApp {
         d.temporary = true;
         d.read_only = true;
         d.file_read_only = true;
-        d.remote_addr = Some(src.to_address());
+        d.remote_addr = Some(addr);
         self.docs.push(d);
         self.active = self.docs.len() - 1;
         let (tx, waker) = (self.tx.clone(), self.waker.clone());
@@ -585,6 +591,40 @@ impl BigTextApp {
         }
     }
 
+    /// Only a new tab for this exact copy owns its cleanup. A case file opens in a
+    /// separate window, leaving another document active.
+    fn open_temp_copy(
+        &mut self,
+        path: PathBuf,
+        title: &str,
+    ) -> Option<&mut super::document::Document> {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let before = self.next_id;
+        let id = self.open_path_id(path.clone())?;
+        let d = self
+            .doc_mut(id)
+            .filter(|d| id > before && d.path.as_ref() == Some(&path))?;
+        d.title = title.into();
+        d.temporary = true;
+        d.read_only = true;
+        Some(d)
+    }
+
+    fn follow_copy(
+        &mut self,
+        path: PathBuf,
+        title: &str,
+        child: &mut Child,
+    ) -> Result<u64, String> {
+        let Some(d) = self.open_temp_copy(path, title) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(trf("Could not follow {name}", &[("name", title)]));
+        };
+        d.follow = true;
+        Ok(d.id)
+    }
+
     /// Runs `cmd` (an `ssh … tail -F`), opens `path` followed and read-only, and keeps adding
     /// what `cmd` writes to `file` until the tab closes (which ends `cmd`).
     pub(crate) fn follow_with(
@@ -597,6 +637,7 @@ impl BigTextApp {
         let mut child = spawn_ssh(cmd)?;
         let stdout = child.stdout.take().ok_or("no output")?;
         let mut stderr = child.stderr.take().ok_or("no output")?;
+        let doc = self.follow_copy(path, &title, &mut child)?;
         let child = Arc::new(Mutex::new(Some(child)));
         let (tx, rx) = channel();
         let (waker, held) = (self.waker.clone(), child.clone());
@@ -612,15 +653,6 @@ impl BigTextApp {
             });
             waker();
         });
-        self.open_path(path);
-        let Some(d) = self.docs.get_mut(self.active) else {
-            return Ok(());
-        };
-        d.title = title.clone();
-        d.temporary = true;
-        d.read_only = true;
-        d.follow = true;
-        let doc = d.id;
         self.remote.follows.push(Follow {
             doc,
             title,
@@ -646,6 +678,7 @@ impl BigTextApp {
         let mut child = cmd.spawn().map_err(|e| missing(&e, program))?;
         let stdout = child.stdout.take().ok_or("no output")?;
         let stderr = child.stderr.take().ok_or("no output")?;
+        let doc = self.follow_copy(path, &title, &mut child)?;
         let child = Arc::new(Mutex::new(Some(child)));
         let (tx, rx) = channel();
         let (waker, held) = (self.waker.clone(), child.clone());
@@ -659,15 +692,6 @@ impl BigTextApp {
             });
             waker();
         });
-        self.open_path(path);
-        let Some(d) = self.docs.get_mut(self.active) else {
-            return Ok(());
-        };
-        d.title = title.clone();
-        d.temporary = true;
-        d.read_only = true;
-        d.follow = true;
-        let doc = d.id;
         self.remote.follows.push(Follow {
             doc,
             title,
@@ -689,12 +713,8 @@ impl BigTextApp {
 
     /// A finished download opens read-only (the copy goes away with the tab).
     pub(super) fn open_remote_done(&mut self, r: RemoteDone) {
-        self.open_path(r.path);
-        if let Some(d) = self.docs.get_mut(self.active) {
-            d.title = r.title.clone();
-            d.temporary = true;
-            d.read_only = true;
-            d.remote_addr = r.addr.clone();
+        if let Some(d) = self.open_temp_copy(r.path, &r.title) {
+            d.remote_addr = r.addr;
         }
         self.notify(
             trf(
@@ -826,6 +846,65 @@ pub(crate) fn s3_note(cfg: &bigtext::s3::Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_tab_matches_the_full_address() {
+        let mut app = super::super::test_app();
+        for (one, two) in [
+            ("https://one.example/app.log", "https://two.example/app.log"),
+            ("s3://one/app.log", "s3://two/app.log"),
+            ("user@host:/a/app.log", "user@host:/b/app.log"),
+        ] {
+            let (one, two) = (parse(one).unwrap(), parse(two).unwrap());
+            assert_eq!(one.title(), two.title());
+            let d = &mut app.docs[0];
+            d.title = one.title();
+            d.temporary = true;
+            d.remote_addr = Some(one.to_address());
+            assert_eq!(app.in_place_tab(&one.to_address()), Some(0));
+            assert_eq!(app.in_place_tab(&two.to_address()), None);
+        }
+    }
+
+    #[test]
+    fn temporary_copy_must_own_a_new_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.txt");
+        std::fs::write(&path, "text").unwrap();
+        let mut app = super::super::test_app();
+        app.open_path(path.clone());
+        assert!(app.open_temp_copy(path, "remote").is_none());
+        assert!(!app.docs[app.active].temporary);
+        let copy = dir.path().join("copy.txt");
+        std::fs::write(&copy, "copy").unwrap();
+        let d = app.open_temp_copy(copy, "remote").unwrap();
+        assert!(d.temporary && d.read_only);
+        assert_eq!(d.title, "remote");
+    }
+
+    #[test]
+    fn downloaded_case_keeps_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("local.txt");
+        std::fs::write(&original, "a\nb").unwrap();
+        let mut app = super::super::test_app();
+        app.open_path(original.clone());
+        let id = app.docs[app.active].id;
+        let path = dir.path().join("remote.bigtext-case");
+        std::fs::write(&path, "{}").unwrap();
+        app.open_remote_done(RemoteDone {
+            path,
+            title: "remote.bigtext-case".into(),
+            bytes: 2,
+            addr: Some("https://example.invalid/remote.bigtext-case".into()),
+        });
+        let local = app.doc_mut(id).unwrap();
+        assert!(!local.temporary);
+        assert!(local.remote_addr.is_none());
+        assert_eq!(local.title, "local.txt");
+        app.close_tab(id, false);
+        assert_eq!(std::fs::read_to_string(original).unwrap(), "a\nb");
+    }
 
     #[test]
     fn addresses() {

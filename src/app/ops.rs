@@ -19,6 +19,7 @@ use bigtext::save::{self, SaveError, Transform};
 use bigtext::search::Matcher;
 use bigtext::text::Batch;
 
+use super::ai_panel::State as AiState;
 use super::document::{Banner, DocState, FileStamp};
 use super::i18n::{tr, trf};
 use super::{open_worker, same_path, BigTextApp, Confirm, ConfirmAction, Msg, Opened};
@@ -108,7 +109,40 @@ pub enum WriteKind {
     Sort,
 }
 
+/// The precise write the user requested. Dialogs carry it through unchanged.
+#[derive(Clone)]
+pub struct WriteRequest {
+    pub doc: u64,
+    pub target: PathBuf,
+    version: u64,
+    spec: WriteSpec,
+    backup: bool,
+    close: bool,
+    expected: Option<TargetStamp>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TargetStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    id: Option<(u64, u64)>,
+}
+
+fn target_stamp(path: &std::path::Path) -> Result<Option<TargetStamp>, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(TargetStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            id: file::file_id(path),
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(super::friendly_io(&e, path)),
+    }
+}
+
 pub struct TempWritten {
+    expected: Option<TargetStamp>,
+    close: bool,
     pub doc: u64,
     pub temp: PathBuf,
     pub target: PathBuf,
@@ -120,6 +154,7 @@ pub struct TempWritten {
 }
 
 pub struct Finalized {
+    close: bool,
     pub doc: u64,
     pub prefix: Option<Vec<u64>>,
     pub result: Result<Opened, (String, Result<Opened, String>)>,
@@ -143,25 +178,22 @@ fn save_spec(d: &super::document::Document, encoding: Option<(Encoding, bool)>) 
     }
 }
 
-/// Whether the document's file is no longer the one it was opened from (another length or
-/// change time). A file that is gone is not "changed": saving brings it back.
-fn changed_on_disk(d: &super::document::Document) -> bool {
-    let Some(p) = &d.path else { return false };
-    let Ok(m) = std::fs::metadata(p) else {
-        return false;
-    };
-    let src = &d.buf.source;
-    m.len() != src.len() || src.modified().is_some_and(|t| m.modified().ok() != Some(t))
-}
-
 impl BigTextApp {
     pub(crate) fn save(&mut self, save_as: bool) {
-        self.save_with(save_as, None);
+        self.request_save(save_as, None, false);
+    }
+
+    pub(super) fn save_and_close(&mut self) {
+        self.request_save(false, None, true);
     }
 
     /// Save, or Save As when `save_as`; with `encoding` (and whether to write a byte order
     /// mark) the document is re-encoded, always through the Save As dialog.
     pub(crate) fn save_with(&mut self, save_as: bool, encoding: Option<(Encoding, bool)>) {
+        self.request_save(save_as, encoding, false);
+    }
+
+    fn request_save(&mut self, save_as: bool, encoding: Option<(Encoding, bool)>, close: bool) {
         let Some(d) = self.docs.get(self.active) else {
             return;
         };
@@ -195,52 +227,86 @@ impl BigTextApp {
                 }
             }
         };
-        let id = d.id;
-        let same = d.path.as_deref().is_some_and(|p| same_path(p, &target));
-        // Another program wrote to the file (a log that grew): saving would drop what it wrote,
-        // so that is asked first.
-        if same && changed_on_disk(d) {
-            let file = d.title.clone();
-            self.confirm = Some(super::Confirm {
-                title: tr("File changed on disk").into(),
-                message: trf("{file} changed on disk after it was opened (another program wrote to it). Saving replaces it with the text shown here, and what the other program wrote is lost.", &[("file", &file)]),
-                action: super::ConfirmAction::SaveOverChanged { doc: id },
-                checkbox: None,
-            });
-            return;
-        }
-        let spec = save_spec(d, encoding);
-        let backup = self.settings.backup_on_save;
-        self.start_write(id, target, spec, backup);
-    }
-
-    /// Saves the document to its file without asking whether the file changed on disk.
-    pub(super) fn save_unchecked(&mut self, id: u64) {
-        let Some(d) = self.docs.iter().find(|d| d.id == id) else {
-            return;
-        };
-        let (Some(target), true) = (d.path.clone(), d.is_ready() && !d.temporary) else {
-            return;
-        };
-        let spec = save_spec(d, None);
-        let backup = self.settings.backup_on_save;
-        self.start_write(id, target, spec, backup);
+        self.prepare_write(
+            d.id,
+            target,
+            save_spec(d, encoding),
+            self.settings.backup_on_save,
+            close,
+        );
     }
 
     pub(crate) fn start_write(&mut self, id: u64, target: PathBuf, spec: WriteSpec, backup: bool) {
-        self.start_write_checked(id, target, spec, backup, true);
+        self.prepare_write(id, target, spec, backup, false);
     }
 
-    /// [`Self::start_write`]; with `check`, a document that would not fit on the target's drive
-    /// asks first.
-    pub(crate) fn start_write_checked(
+    fn prepare_write(
         &mut self,
         id: u64,
         target: PathBuf,
         spec: WriteSpec,
         backup: bool,
-        check: bool,
+        close: bool,
     ) {
+        let Some(d) = self.docs.iter().find(|d| d.id == id) else {
+            return;
+        };
+        let expected = match target_stamp(&target) {
+            Ok(stamp) => stamp,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        // A save dialog may return an alias of the canonical path recorded
+        // on open (for example /var and /private/var on macOS).
+        let target = match d.path.as_ref() {
+            Some(path)
+                if expected.is_some()
+                    && !same_path(path, &target)
+                    && std::fs::canonicalize(&target).is_ok_and(|p| same_path(&p, path)) =>
+            {
+                path.clone()
+            }
+            _ => target,
+        };
+        let same = d.path.as_deref().is_some_and(|p| same_path(p, &target));
+        let src = &d.buf.source;
+        let changed = same
+            && expected.is_some_and(|m| {
+                m.len != src.len() || src.modified().is_some_and(|t| m.modified != Some(t))
+            });
+        let request = WriteRequest {
+            doc: id,
+            version: d.version,
+            target,
+            spec,
+            backup,
+            close,
+            expected,
+        };
+        if changed {
+            self.confirm = Some(super::Confirm {
+                title: tr("File changed on disk").into(),
+                message: trf("{file} changed on disk after it was opened (another program wrote to it). Saving replaces it with the text shown here, and what the other program wrote is lost.", &[("file", &d.title)]),
+                action: super::ConfirmAction::SaveOverChanged(Box::new(request)),
+                checkbox: None,
+            });
+            return;
+        }
+        self.begin_write(request, true);
+    }
+
+    pub(super) fn begin_write(&mut self, request: WriteRequest, check: bool) {
+        let WriteRequest {
+            doc: id,
+            version,
+            target,
+            spec,
+            backup,
+            close,
+            expected,
+        } = request;
         // A comparison holding the file (or its backup) open would hold up replacing it.
         let holds = self.diff.as_ref().is_some_and(|r| {
             let running = !r.data.lock().unwrap().done;
@@ -272,6 +338,10 @@ impl BigTextApp {
         let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else {
             return;
         };
+        if !d.is_ready() || d.version != version {
+            self.error = Some(tr("The file changed on disk.").into());
+            return;
+        }
         let same_file = d.path.as_deref().is_some_and(|p| same_path(p, &target));
         let prefix = match spec {
             WriteSpec::Identity if same_file => {
@@ -326,12 +396,15 @@ impl BigTextApp {
                     .unwrap_or_default();
                 if let Some(free) = bigtext::sysinfo::free_space(&dir) {
                     if need > free {
-                        let resume = super::Resume::Write {
+                        let resume = super::Resume::Write(Box::new(WriteRequest {
                             doc: id,
+                            version,
                             target,
                             spec,
                             backup,
-                        };
+                            close,
+                            expected,
+                        }));
                         let _ = tx.send(Msg::LowSpace(Box::new(super::LowSpace {
                             need,
                             free,
@@ -388,6 +461,8 @@ impl BigTextApp {
                 Ok((temp, stats)) => Msg::TempWritten(Box::new(TempWritten {
                     doc: id,
                     temp,
+                    expected,
+                    close,
                     target,
                     backup,
                     prefix,
@@ -413,6 +488,12 @@ impl BigTextApp {
             let _ = std::fs::remove_file(&tw.temp);
             return;
         };
+        // Keep the live buffer and undo history when a writer raced the streaming pass.
+        if target_stamp(&tw.target) != Ok(tw.expected) {
+            let _ = std::fs::remove_file(&tw.temp);
+            self.on_job_failed(tw.doc, Some(tr("The file changed on disk.").into()));
+            return;
+        }
         // Release everything that maps the old file, keeping the edits for a failure rollback.
         d.cancel_jobs();
         d.watch_cancel.cancel();
@@ -437,7 +518,15 @@ impl BigTextApp {
             while weak.strong_count() > 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let result = match save::finalize(&tw.temp, &tw.target, tw.backup) {
+            // Waiting for snapshots to release can take seconds. Check once more
+            // immediately before the atomic replacement.
+            let commit = if target_stamp(&tw.target) == Ok(tw.expected) {
+                save::finalize(&tw.temp, &tw.target, tw.backup)
+            } else {
+                let _ = std::fs::remove_file(&tw.temp);
+                Err(tr("The file changed on disk.").to_owned())
+            };
+            let result = match commit {
                 Ok(()) => open_worker(
                     &tw.target,
                     match tw.kind {
@@ -462,6 +551,7 @@ impl BigTextApp {
             };
             let _ = tx.send(Msg::Finalized(Box::new(Finalized {
                 doc: tw.doc,
+                close: tw.close,
                 prefix: tw.prefix,
                 result,
                 stats: tw.stats,
@@ -482,6 +572,9 @@ impl BigTextApp {
             return;
         };
         d.save_job = None;
+        if f.kind == WriteKind::Replace && f.result.is_ok() && f.stats.count > 0 {
+            self.ai.finish_replace(f.doc, AiState::Applied);
+        }
         match f.result {
             Ok(o) => {
                 let target = o.path.clone();
@@ -490,6 +583,8 @@ impl BigTextApp {
                 if !same && d.temporary {
                     d.temporary = false;
                     d.unpacked_from = None;
+                    d.remote_addr = None;
+                    d.remote_ssh = None;
                     if let Some(temp) = d.path.clone() {
                         jobs::spawn("remove-unpacked", move || {
                             bigtext::decompress::remove_temp(&temp)
@@ -562,7 +657,7 @@ impl BigTextApp {
                 } else {
                     notice = Some(text);
                 }
-                if d.close_after_save {
+                if f.close {
                     close = Some(d.id);
                 }
                 super::watch(d, self.tx.clone(), waker);
@@ -587,7 +682,6 @@ impl BigTextApp {
                     }
                     Err(e) => d.state = DocState::Failed(format!("{msg}\n{e}")),
                 }
-                d.close_after_save = false;
                 error = Some(msg);
                 super::watch(d, self.tx.clone(), waker);
             }
@@ -604,9 +698,10 @@ impl BigTextApp {
     }
 
     pub(super) fn on_job_failed(&mut self, doc: u64, msg: Option<String>) {
+        self.ai
+            .finish_replace(doc, AiState::Failed(tr("Stopped.").into()));
         if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
             d.save_job = None;
-            d.close_after_save = false;
             if msg.is_none() {
                 d.banner = Some(Banner::Info(
                     tr("Cancelled. The file on disk was not modified.").into(),
@@ -638,7 +733,11 @@ impl BigTextApp {
             }
         };
         let tpl = Template::new(&self.search.replace_with, self.search.query.regex);
-        let range = if self.search.in_selection && d.has_selection() {
+        let range = if self.search.in_selection {
+            if !d.has_selection() {
+                self.search.status = tr("Select some text first.").into();
+                return None;
+            }
             let (s, e) = d.selection();
             s..e
         } else {
@@ -657,7 +756,13 @@ impl BigTextApp {
             s != e && bigtext::search::matches_in_view(&d.buf, &m, s..e, 64).contains(&(s, e));
         if is_match && d.editable() {
             let snap = d.buf.snapshot();
-            let bytes = tpl.expand(&snap, &m, s, e);
+            let bytes = match tpl.expand(&snap, &m, s, e) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    return;
+                }
+            };
             drop(snap);
             d.edit(s..e, &bytes, super::document::EditKind::Other);
         }
@@ -709,6 +814,10 @@ impl BigTextApp {
                     template: tpl,
                     range,
                 },
+                Collected::Failed(e) => Msg::JobFailed {
+                    doc: id,
+                    msg: Some(e.to_string()),
+                },
                 Collected::Cancelled => Msg::JobFailed { doc: id, msg: None },
             };
             let _ = tx.send(msg);
@@ -721,7 +830,7 @@ impl BigTextApp {
             return;
         };
         d.save_job = None;
-        if d.version != version || d.buf.add_len() != batch.add_len() {
+        if !d.editable() || d.version != version || d.buf.add_len() != batch.add_len() {
             self.search.status = tr("Document changed during replace; nothing replaced").into();
             return;
         }
@@ -732,6 +841,7 @@ impl BigTextApp {
         let (s, _) = d.selection();
         let swap = d.buf.apply_batch(batch);
         d.record(swap, (s, s));
+        self.ai.finish_replace(doc, AiState::Applied);
         self.search.status = trf(
             "Replaced {n} matches (undo with Ctrl+Z)",
             &[("n", &count.to_string())],
@@ -961,6 +1071,8 @@ mod tests {
         app.on_temp_written(TempWritten {
             doc: 99,
             temp: dir.path().join("gone.tmp"),
+            expected: target_stamp(&path).unwrap(),
+            close: false,
             target: path.clone(),
             backup: false,
             prefix: None,
@@ -1097,7 +1209,9 @@ mod tests {
         let ask = |edit: bool| {
             let mut app = preview_app("uno");
             let d = &mut app.docs[app.active];
-            d.path = Some(path.clone());
+            let o = open_worker(&path, None, file::OpenMode::Auto).unwrap();
+            d.path = Some(o.path);
+            d.install(o.source, o.detected, None, app.waker.clone());
             let version = d.version;
             let (id, m, tpl, range) = app.replace_setup().unwrap();
             app.on_replace_too_many(id, version, m, tpl, range);
@@ -1118,5 +1232,123 @@ mod tests {
             app.search.status,
             tr("Document changed during replace; nothing replaced")
         );
+    }
+
+    fn local_doc() -> (tempfile::TempDir, BigTextApp, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.txt");
+        std::fs::write(&path, "abc\n").unwrap();
+        let mut app = crate::app::test_app();
+        let o = open_worker(&path, None, file::OpenMode::Auto).unwrap();
+        let mut d = Document::loading(42, o.path);
+        d.install(o.source, o.detected, None, app.waker.clone());
+        app.docs = vec![d];
+        app.active = 0;
+        (dir, app, path)
+    }
+
+    fn append_external(path: &std::path::Path) {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(b"NEW\n")
+            .unwrap();
+    }
+
+    fn finish_jobs(app: &mut BigTextApp) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.docs.iter().any(|d| d.reloading || d.save_job.is_some()) {
+            assert!(Instant::now() < deadline);
+            app.poll_messages();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn external_append_during_save_keeps_both_the_file_and_the_edits() {
+        let (_dir, mut app, path) = local_doc();
+        app.docs[0].edit(0..1, b"x", EditKind::Other);
+        app.start_write(42, path.clone(), WriteSpec::Identity, false);
+        let Msg::TempWritten(tw) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("no temp file")
+        };
+        append_external(&path);
+        app.on_temp_written(*tw);
+        assert!(app.error.is_some());
+        assert_eq!(std::fs::read(path).unwrap(), b"abc\nNEW\n");
+        let d = &app.docs[0];
+        assert!(d.is_modified() && d.editable());
+        assert_eq!(&*d.buf.read(0..4).unwrap(), b"xbc\n");
+    }
+
+    #[test]
+    fn cancelling_close_then_confirming_a_transcode_keeps_the_tab_and_encoding() {
+        let (_dir, mut app, path) = local_doc();
+        app.docs[0].edit(0..1, b"x", EditKind::Other);
+        append_external(&path);
+        app.save_and_close();
+        let ctx = egui::Context::default();
+        let c = app.confirm.take().unwrap();
+        app.apply_confirm(&ctx, 0, c);
+        let spec = save_spec(&app.docs[0], Some((Encoding::Utf16Le, true)));
+        app.start_write(42, path.clone(), spec, false);
+        let c = app.confirm.take().unwrap();
+        app.apply_confirm(&ctx, 1, c);
+        finish_jobs(&mut app);
+        assert_eq!(app.docs[0].id, 42);
+        assert!(app.docs[0].is_ready());
+        assert_eq!(std::fs::read(path).unwrap(), b"\xff\xfex\0b\0c\0\n\0");
+    }
+
+    #[test]
+    fn saving_a_remote_copy_locally_clears_the_remote_search_target() {
+        let (dir, mut app, _path) = local_doc();
+        let d = &mut app.docs[0];
+        d.temporary = true;
+        d.remote_addr = Some("host:/log".into());
+        d.remote_ssh = Some(bigtext::remote::SshFile {
+            target: "host".into(),
+            port: None,
+            path: "/log".into(),
+        });
+        let target = dir.path().join("saved.txt");
+        app.start_write(42, target.clone(), WriteSpec::Identity, false);
+        finish_jobs(&mut app);
+        let d = &app.docs[0];
+        assert!(!d.temporary && d.remote_addr.is_none() && d.remote_ssh.is_none());
+        assert_eq!(std::fs::read(target).unwrap(), b"abc\n");
+    }
+
+    #[test]
+    fn reload_discards_only_edits_present_when_requested() {
+        let (_dir, mut app, _path) = local_doc();
+        app.docs[0].edit(0..1, b"x", EditKind::Other);
+        super::super::reload(&mut app.docs[0], &app.tx, &app.waker, false);
+        finish_jobs(&mut app);
+        assert!(!app.docs[0].is_modified());
+        assert_eq!(&*app.docs[0].buf.read(0..4).unwrap(), b"abc\n");
+        for _ in 0..2 {
+            super::super::reload(&mut app.docs[0], &app.tx, &app.waker, true);
+        }
+        app.docs[0].edit(0..1, b"y", EditKind::Other);
+        finish_jobs(&mut app);
+        assert!(app.docs[0].is_modified());
+        assert_eq!(&*app.docs[0].buf.read(0..4).unwrap(), b"ybc\n");
+    }
+
+    #[test]
+    fn repeating_replace_in_selection_does_not_expand_to_the_whole_file() {
+        let mut app = preview_app("1");
+        app.search.in_selection = true;
+        app.docs[app.active].select(0, 3);
+        app.replace_all();
+        finish_jobs(&mut app);
+        assert!(!app.docs[app.active].has_selection());
+        app.replace_all();
+        assert!(app.docs[app.active].save_job.is_none());
+        let b = &app.docs[app.active].buf;
+        assert_eq!(&*b.read(0..b.len()).unwrap(), b"1 two one\n");
     }
 }

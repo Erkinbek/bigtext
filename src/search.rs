@@ -96,7 +96,9 @@ pub fn build_regex(q: &Query, codec: &Codec) -> Result<Regex, String> {
         .case_insensitive(!q.case_sensitive)
         .multi_line(true)
         .dot_matches_new_line(q.dot_all)
-        .utf8(false);
+        // Decoded searches map regex offsets back to the source by walking UTF-8
+        // characters. Only the raw byte path can handle a partial character.
+        .utf8(codec.enc != Encoding::Utf8);
     match codec.nl {
         NlByte::Lf => sc = sc.crlf(true),
         NlByte::Cr => sc = sc.line_terminator(b'\r'),
@@ -439,6 +441,13 @@ fn align_down(x: u64, unit: u64) -> u64 {
     x - x % unit
 }
 
+/// The byte order mark must never act as look-behind, including when a match
+/// is revisited for extension, highlighting or capture expansion.
+fn context_start(buf: &TextBuf, pos: u64) -> u64 {
+    buf.snap_floor(pos.saturating_sub(CTX))
+        .max((buf.codec.bom_len as u64).min(pos))
+}
+
 /// Streams forward over `range`, calling `on_match` for every match in order until it returns
 /// false. Works on any snapshot (blocking reads).
 pub fn search_forward(
@@ -595,8 +604,6 @@ struct Scan<'a> {
     /// `end` is the end of the text: an empty match there counts (`$` after the last line);
     /// at the end of a selection it is the start of the next line and does not.
     at_text_end: bool,
-    /// Length of the byte order mark, which is neither searched nor context.
-    bom: u64,
     len: u64,
     unit: u64,
     overlap: u64,
@@ -644,7 +651,6 @@ impl<'a> Scan<'a> {
             end,
             end_unit: align_down(end, unit).max(start),
             at_text_end: end >= align_down(len, unit),
-            bom,
             len,
             unit,
             overlap,
@@ -688,13 +694,7 @@ impl<'a> Scan<'a> {
 
     /// Bytes a window from `pos` reads: the span plus [`CTX`] on both sides.
     fn read_range(&self, pos: u64, win_end: u64) -> Range<u64> {
-        let want = pos.saturating_sub(CTX);
-        let start = if self.buf.codec.enc.is_multibyte() {
-            self.buf.snap_floor(want)
-        } else {
-            align_down(want, self.unit)
-        };
-        let start = start.max(self.bom.min(pos));
+        let start = context_start(self.buf, pos);
         start..(self.span_end(win_end) + CTX).min(self.len)
     }
 
@@ -1373,11 +1373,7 @@ fn extend_match(
         if cancel.is_cancelled() {
             return None;
         }
-        let rs = if multibyte {
-            buf.snap_floor(s.saturating_sub(CTX))
-        } else {
-            align_down(s.saturating_sub(CTX), unit)
-        };
+        let rs = context_start(buf, s);
         let hay = buf.read(rs..(lim + CTX).min(len))?;
         let mut found = None;
         let mut le = None;
@@ -1454,23 +1450,11 @@ pub fn matches_in_view(
     cap: usize,
 ) -> Vec<(u64, u64)> {
     let len = buf.len();
-    let unit = buf.codec.unit() as u64;
-    let multibyte = buf.codec.enc.is_multibyte();
-    let start = if multibyte {
-        buf.snap_floor(range.start.saturating_sub(4096))
-    } else {
-        align_down(range.start.saturating_sub(4096), unit)
-    };
-    let end = if multibyte {
-        buf.snap_floor((range.end + 4096).min(len))
-    } else {
-        (range.end + 4096).min(len)
-    };
-    let rs = if multibyte {
-        buf.snap_floor(start.saturating_sub(CTX))
-    } else {
-        align_down(start.saturating_sub(CTX), unit)
-    };
+    let start = buf
+        .snap_floor(range.start.saturating_sub(4096))
+        .max((buf.codec.bom_len as u64).min(len));
+    let end = buf.snap_floor(range.end.saturating_add(4096)).max(start);
+    let rs = context_start(buf, start);
     let Some(hay) = buf.read(rs..(end + CTX).min(len)) else {
         return Vec::new();
     };
@@ -1548,12 +1532,10 @@ pub fn captures_into(
 ) -> Option<usize> {
     let re = m.regex()?;
     let len = buf.len();
-    let unit = buf.codec.unit() as u64;
-    let rs = if m.codec.enc.is_multibyte() {
-        buf.snap_floor(start.saturating_sub(CTX))
-    } else {
-        align_down(start.saturating_sub(CTX), unit)
-    };
+    if start < buf.codec.bom_len as u64 || start > end || end > len {
+        return None;
+    }
+    let rs = context_start(buf, start);
     let re_end = (end + CTX).min(len);
     let (s, e) = if m.decoded {
         let raw = buf.read(rs..re_end)?;
@@ -1581,7 +1563,7 @@ pub fn captures_into(
             .anchored(regex_automata::Anchored::Yes),
         caps,
     );
-    caps.is_match().then_some(s)
+    (caps.get_group(0)?.range() == (s..e)).then_some(s)
 }
 
 #[cfg(test)]
@@ -1798,6 +1780,32 @@ mod tests {
         );
         assert_eq!(search_backward(&t, &m, 0, 0, &CancelToken::new()), None);
         assert_eq!(matches_in_view(&t, &m, 3..8, 100).len(), 2);
+    }
+
+    #[test]
+    fn anchored_matches_after_a_bom_survive_extension_and_highlighting() {
+        let codec = Codec::new(Encoding::Utf16Le, NlByte::Lf, 2);
+        let (_f, t) = buf_with(
+            &codec.encode(&format!("\u{feff}{}", "a".repeat(300))),
+            codec,
+        );
+        let m = Matcher::new(&rq("^a+"), codec).unwrap();
+        assert_eq!(matches_in_view(&t, &m, 0..t.len(), 10), [(2, t.len())]);
+        assert_eq!(
+            extend_match(&t, &m, SMALL, 2, t.len(), &CancelToken::new()),
+            Some((2, t.len()))
+        );
+    }
+
+    #[test]
+    fn byte_regex_requires_a_raw_haystack() {
+        let query = rq("(?-u:.)");
+        assert!(Matcher::new(&query, Codec::utf8()).is_ok());
+        for enc in [Encoding::Utf16Le, Encoding::Windows1251, Encoding::Gbk] {
+            let codec = Codec::new(enc, NlByte::Lf, 0);
+            assert!(Matcher::new(&query, codec).is_err(), "{enc:?}");
+            assert!(Matcher::new(&rq("(?-u:[a-z])"), codec).is_ok());
+        }
     }
 
     #[test]

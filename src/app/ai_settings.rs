@@ -207,7 +207,10 @@ impl BigTextApp {
                                 };
                                 let mut c = cfg.conf(p.id).unwrap_or_else(|| ProviderConf::from_preset(p));
                                 ui.label(tr("Address"));
-                                changed |= ui.add(super::form::line(&mut c.url).desired_width(FORM_FIELD_WIDTH)).changed();
+                                if ui.add(super::form::line(&mut c.url).desired_width(FORM_FIELD_WIDTH)).changed() {
+                                    cfg.asked.retain(|id| id != p.id);
+                                    changed = true;
+                                }
                                 ui.end_row();
                                 ui.label(tr("Model"));
                                 ui.horizontal(|ui| {
@@ -430,7 +433,7 @@ impl BigTextApp {
                     self.ai.settings.reports.clone(),
                     self.waker.clone(),
                 );
-                self.ai.provider = None;
+                self.ai.on_config_changed();
                 jobs::spawn("ai-save-key", move || {
                     let msg = match store.set(&id, key.trim()) {
                         Ok(keys::Kind::Keychain) => tr("The key is stored in the system keychain.").to_string(),
@@ -452,7 +455,7 @@ impl BigTextApp {
                     self.ai.settings.reports.clone(),
                     self.waker.clone(),
                 );
-                self.ai.provider = None;
+                self.ai.on_config_changed();
                 jobs::spawn("ai-delete-key", move || {
                     let msg = match store.delete(&id) {
                         Ok(()) => tr("The stored key is removed.").to_string(),
@@ -469,7 +472,7 @@ impl BigTextApp {
             Some("unlock") => {
                 self.ai.store.passphrase =
                     Some(self.ai.settings.passphrase.clone()).filter(|p| !p.is_empty());
-                self.ai.provider = None;
+                self.ai.on_config_changed();
                 self.ai_check_key();
             }
             Some("passphrase") => {
@@ -479,7 +482,7 @@ impl BigTextApp {
                     Err(e) => e.to_string(),
                 };
                 self.ai.settings.key_msg = Some(msg);
-                self.ai.provider = None;
+                self.ai.on_config_changed();
             }
             Some("journal") => {
                 if let Some(p) = privacy::journal_path() {

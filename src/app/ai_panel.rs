@@ -113,6 +113,8 @@ pub struct AiUi {
     turn: Vec<usize>,
     queue: VecDeque<usize>,
     job: Option<Job>,
+    /// Replace All uses the document's asynchronous write job.
+    applying: Option<usize>,
     pub confirm: Option<Confirm>,
     /// Stop pressed: the turn ends without another request.
     stopped: bool,
@@ -142,6 +144,7 @@ impl Default for AiUi {
             turn: Vec::new(),
             queue: VecDeque::new(),
             job: None,
+            applying: None,
             confirm: None,
             stopped: false,
             dont_ask: true,
@@ -154,11 +157,13 @@ impl Default for AiUi {
 impl AiUi {
     /// The provider or its settings changed: the next request reads the key again.
     pub fn on_config_changed(&mut self) {
+        // A session contains file samples and results prepared for the old provider.
+        self.clear();
         self.provider = None;
     }
 
     pub fn busy(&self) -> bool {
-        self.job.is_some() || !self.queue.is_empty()
+        self.job.is_some() || self.applying.is_some() || !self.queue.is_empty()
     }
 
     /// Forgets the conversation (a running request is stopped).
@@ -166,6 +171,7 @@ impl AiUi {
         if let Some(j) = self.job.take() {
             j.cancel.cancel();
         }
+        self.applying = None;
         self.entries.clear();
         self.cards.clear();
         self.session = None;
@@ -176,6 +182,14 @@ impl AiUi {
         self.usage = Usage::default();
         self.samples.clear();
         self.stopped = false;
+    }
+
+    pub(super) fn finish_replace(&mut self, doc: u64, state: State) {
+        if self.doc == Some(doc) {
+            if let Some(i) = self.applying.take() {
+                self.cards[i].state = state;
+            }
+        }
     }
 
     fn is_local(&self) -> bool {
@@ -505,6 +519,16 @@ impl BigTextApp {
 
     /// Takes the worker's result, runs queued steps and ends turns.
     pub(super) fn ai_tick(&mut self) {
+        // A large replace may pause for confirmation or disk-space checks.
+        // Cancellation, a closed tab or a failed launch must also end the step.
+        if self.ai.applying.is_some()
+            && self.confirm.is_none()
+            && !self.ai_doc().is_some_and(|d| d.save_job.is_some())
+        {
+            if let Some(i) = self.ai.applying.take() {
+                self.ai.cards[i].state = State::Failed(tr("Stopped.").into());
+            }
+        }
         let done = self
             .ai
             .job
@@ -786,6 +810,11 @@ impl BigTextApp {
     /// Stop: ends the request or step, and the turn.
     pub(crate) fn ai_stop(&mut self) {
         self.ai.stopped = true;
+        if self.ai.applying.is_some() {
+            if let Some(job) = self.ai_doc().and_then(|d| d.save_job.as_ref()) {
+                job.cancel.cancel();
+            }
+        }
         if let Some(j) = self.ai.job.take() {
             j.cancel.cancel();
             if let Some(i) = j.card {
@@ -949,6 +978,33 @@ impl BigTextApp {
             ));
             return;
         }
+        if card.state != State::Review || self.ai.applying.is_some() {
+            return;
+        }
+        let d = &self.docs[di];
+        if !d.editable() {
+            self.ai.cards[i].state = State::Failed(
+                tr(if d.read_only {
+                    "Document is read-only"
+                } else {
+                    "Stopped."
+                })
+                .into(),
+            );
+            return;
+        }
+        let codec = d.buf.codec;
+        let replacement = match &change {
+            Change::ReplaceAll { with, .. } => with,
+            Change::ReplaceRange { text, .. } => text,
+        };
+        if !codec.can_encode(replacement) {
+            self.ai.cards[i].state = State::Failed(trf(
+                "The replacement contains characters that {enc} cannot encode.",
+                &[("enc", codec.enc.name())],
+            ));
+            return;
+        }
         self.active = di;
         match change {
             Change::ReplaceAll { query, with, .. } => {
@@ -956,12 +1012,22 @@ impl BigTextApp {
                 self.search.replace_with = with;
                 self.search.in_selection = false;
                 self.replace_all();
+                if self.docs[di].save_job.is_some() {
+                    self.ai.applying = Some(i);
+                    self.ai.cards[i].state = State::Running;
+                } else {
+                    self.ai.cards[i].state = State::Failed(self.search.status.clone());
+                }
             }
             Change::ReplaceRange { range, text } => {
-                self.docs[di].edit(range, text.as_bytes(), super::document::EditKind::Other);
+                self.docs[di].edit(
+                    range,
+                    &codec.encode(&text),
+                    super::document::EditKind::Other,
+                );
+                self.ai.cards[i].state = State::Applied;
             }
         }
-        self.ai.cards[i].state = State::Applied;
     }
 
     /// The window shown before the first request to a cloud provider.
@@ -1687,5 +1753,143 @@ mod tests {
         assert!((cost("claude-opus-5-5", &u).unwrap() - 6.0).abs() < 1e-9);
         assert_eq!(cost("gpt-x", &u), None);
         assert_eq!(short_count(12_345), "12.3k");
+    }
+    fn change_card(input: &[u8], call: tools::Call) -> (tempfile::TempDir, BigTextApp) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.txt");
+        std::fs::write(&path, input).unwrap();
+        let src =
+            Arc::new(bigtext::file::Source::open(&path, bigtext::file::OpenMode::Auto).unwrap());
+        let det = bigtext::encoding::detect(&src.read(0..src.len()).unwrap(), true);
+        let mut d = crate::app::document::Document::loading(42, path);
+        d.install(src, det, None, bigtext::jobs::noop_waker());
+        assert!(d.editable());
+        let mut app = crate::app::test_app();
+        let output = tools::run(
+            &mut tools::Run {
+                buf: &d.buf.snapshot(),
+                cancel: &CancelToken::new(),
+                name: "local.txt",
+                selection: None,
+                bookmarks: &[],
+                notes: &[],
+                redact: &mut |s| s.to_string(),
+            },
+            &call,
+        )
+        .unwrap();
+        app.ai.cards.push(Card {
+            step: Step {
+                id: "1".into(),
+                name: call.name().into(),
+                input: json!({}),
+                call: Ok(call),
+                note: String::new(),
+            },
+            edit: String::new(),
+            state: State::Review,
+            output: Some(output),
+            sample: None,
+            version: d.version,
+        });
+        app.ai.doc = Some(d.id);
+        app.docs = vec![d];
+        app.active = 0;
+
+        (dir, app)
+    }
+
+    fn replace_line(input: &[u8], expected: &[u8], line: u64) {
+        let (_dir, mut app) = change_card(
+            input,
+            tools::Call::ReplaceLines {
+                start: line,
+                end: line,
+                text: "xy".into(),
+            },
+        );
+        app.ai_apply(0);
+        let b = &app.docs[0].buf;
+        let actual = b.read(0..b.len()).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(&*actual, expected);
+        assert_eq!(app.ai.cards[0].state, State::Applied);
+    }
+
+    #[test]
+    fn replace_lines_encodes_in_the_document_codec_and_keeps_the_bom() {
+        let bytes = |s: &str| {
+            "\u{feff}"
+                .encode_utf16()
+                .chain(s.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        replace_line(&bytes("a\nb\nc\n"), &bytes("a\nxy\nc\n"), 2);
+        replace_line(&bytes("a\nb\nc\n"), &bytes("xy\nb\nc\n"), 1);
+    }
+
+    #[test]
+    fn replace_lines_includes_the_tail_of_a_long_line() {
+        replace_line(
+            format!("a\n{}\nc\n", "b".repeat(70000)).as_bytes(),
+            b"a\nxy\nc\n",
+            2,
+        );
+    }
+
+    #[test]
+    fn changing_providers_forgets_the_old_conversation() {
+        let mut ai = AiUi::default();
+        let mut s = Session::new(Config::default());
+        s.ask("question", Some(&json!("private profile")));
+        ai.session = Some(s);
+        ai.doc = Some(5);
+        ai.samples.push((1, "private".into()));
+        ai.queue.push_back(1);
+        ai.on_config_changed();
+        assert!(ai.session.is_none() && ai.doc.is_none() && ai.samples.is_empty() && !ai.busy());
+    }
+
+    fn replace_all_card() -> (tempfile::TempDir, BigTextApp) {
+        change_card(
+            b"one two one\n",
+            tools::Call::ReplaceAll {
+                pat: tools::Pattern {
+                    text: "one".into(),
+                    regex: false,
+                    ignore_case: false,
+                    whole_word: false,
+                },
+                with: "1".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn replace_all_only_reports_applied_after_the_batch_is_committed() {
+        let (_dir, mut app) = replace_all_card();
+        app.ai_apply(0);
+        assert_eq!(app.ai.cards[0].state, State::Running);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while app.docs[0].save_job.is_some() {
+            assert!(Instant::now() < deadline);
+            app.poll_messages();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.ai.cards[0].state, State::Applied);
+        assert_eq!(&*app.docs[0].buf.read(0..8).unwrap(), b"1 two 1\n");
+    }
+
+    #[test]
+    fn a_blocked_or_failed_replace_is_not_reported_as_applied() {
+        let (_dir, mut app) = replace_all_card();
+        app.docs[0].read_only = true;
+        app.ai_apply(0);
+        assert!(matches!(app.ai.cards[0].state, State::Failed(_)));
+        let (_dir, mut app) = replace_all_card();
+        app.ai_apply(0);
+        app.on_job_failed(42, None);
+        assert!(result_of(&app.ai.cards[0]).is_err());
     }
 }

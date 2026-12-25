@@ -378,9 +378,7 @@ enum ConfirmAction {
     CloseTab(u64),
     Exit,
     /// Save over a file another program changed since it was opened.
-    SaveOverChanged {
-        doc: u64,
-    },
+    SaveOverChanged(Box<ops::WriteRequest>),
     CopyLarge {
         doc: u64,
         cut: bool,
@@ -648,12 +646,7 @@ pub enum Resume {
         forced: Option<Encoding>,
         size: Option<u64>,
     },
-    Write {
-        doc: u64,
-        target: PathBuf,
-        spec: ops::WriteSpec,
-        backup: bool,
-    },
+    Write(Box<ops::WriteRequest>),
 }
 
 /// What the watcher saw happen to a document's file.
@@ -1377,13 +1370,19 @@ impl BigTextApp {
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
+        self.open_path_id(path);
+    }
+
+    /// The tab opened or selected by this request. A case opens in its own window.
+    fn open_path_id(&mut self, path: PathBuf) -> Option<u64> {
         // An investigation case opens in its window, not as text.
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(bigtext::case::EXTENSION))
             && path.is_file()
         {
-            return self.open_case_file(path);
+            self.open_case_file(path);
+            return None;
         }
         let canon = std::path::absolute(&path).unwrap_or(path);
         // An archive opens again for another of its files.
@@ -1396,7 +1395,7 @@ impl BigTextApp {
                     .is_some_and(|p| same_path(p, &canon))
         }) {
             self.active = i;
-            return;
+            return Some(self.docs[i].id);
         }
         // Replace a pristine untitled tab.
         if self.docs.len() == 1
@@ -1414,6 +1413,7 @@ impl BigTextApp {
         self.docs.push(d);
         self.active = self.docs.len() - 1;
         self.spawn_open(id, canon, forced);
+        Some(id)
     }
 
     /// A remembered encoding gives way to the byte order mark the file now starts with (it was
@@ -1609,7 +1609,7 @@ impl BigTextApp {
     fn on_low_space(&mut self, l: LowSpace) {
         let (doc, file) = match &l.resume {
             Resume::Open { doc, path, .. } => (*doc, path.clone()),
-            Resume::Write { doc, target, .. } => (*doc, target.clone()),
+            Resume::Write(r) => (r.doc, r.target.clone()),
         };
         if let Some(d) = self.doc_mut(doc) {
             d.unpacking = None;
@@ -1627,7 +1627,7 @@ impl BigTextApp {
         ];
         let message = match l.resume {
             Resume::Open { .. } => i18n::trf("Unpacking {file} needs about {need} (estimated), and {dir} has {free} free. Continue anyway, or put unpacked copies in another folder?", &sizes),
-            Resume::Write { .. } => i18n::trf("Writing {file} needs about {need}, and its drive has {free} free. Continue anyway?", &sizes),
+            Resume::Write(_) => i18n::trf("Writing {file} needs about {need}, and its drive has {free} free. Continue anyway?", &sizes),
         };
         self.confirm = Some(Confirm {
             title: i18n::tr("Not enough free space").into(),
@@ -1647,12 +1647,7 @@ impl BigTextApp {
                 forced,
                 size,
             } => self.spawn_open_job(doc, path, member, forced, size, check),
-            Resume::Write {
-                doc,
-                target,
-                spec,
-                backup,
-            } => self.start_write_checked(doc, target, spec, backup, check),
+            Resume::Write(r) => self.begin_write(*r, check),
         }
     }
 
@@ -1694,16 +1689,28 @@ impl BigTextApp {
                     if let Some(d) = self.doc_mut(doc) {
                         let unpacking = d.unpacking.take();
                         let reload = std::mem::take(&mut d.reloading);
-                        match result {
-                            // Edits were typed while the file was being opened again: they stay,
-                            // and the banner says the file changed instead of the text being
-                            // replaced by it (with no undo and no prompt on close).
-                            Ok(o) if reload && d.is_modified() => {
-                                d.reload_prefix = None;
+                        // A save or an edit after the reload started takes precedence.
+                        // Edits already present at an explicit "discard edits" are intentional.
+                        if reload && (d.version != d.reload_version || d.save_job.is_some()) {
+                            d.reload_prefix = None;
+                            d.banner_after_reload = None;
+                            d.reload_to_end = false;
+                            if d.is_ready() && d.is_modified() {
                                 d.banner = Some(Banner::ChangedOnDisk {
-                                    deleted: false,
-                                    grown: o.source.len() > d.buf.source.len(),
+                                    deleted: result.is_err(),
+                                    grown: result
+                                        .as_ref()
+                                        .is_ok_and(|o| o.source.len() > d.buf.source.len()),
                                 });
+                            }
+                            continue;
+                        }
+                        match result {
+                            Err(e) if reload => {
+                                d.reload_prefix = None;
+                                d.banner_after_reload = None;
+                                d.reload_to_end = false;
+                                d.banner = Some(Banner::Info(e));
                             }
                             Ok(o) => {
                                 d.open_elapsed = Some(o.elapsed);
@@ -2500,7 +2507,7 @@ impl BigTextApp {
                 }
                 let primary = match c.action {
                     ConfirmAction::CloseTab(_) | ConfirmAction::Exit => "Discard",
-                    ConfirmAction::SaveOverChanged { .. } => "Save anyway",
+                    ConfirmAction::SaveOverChanged(_) => "Save anyway",
                     ConfirmAction::ReplaceOnDisk { .. } => "Replace on disk",
                     ConfirmAction::CopyLarge { .. } => "Copy",
                     ConfirmAction::DeleteColumns { .. } => "Delete",
@@ -2556,12 +2563,11 @@ impl BigTextApp {
             (2, ConfirmAction::CloseTab(id)) => {
                 if let Some(i) = self.docs.iter().position(|d| d.id == id) {
                     self.active = i;
-                    self.docs[i].close_after_save = true;
-                    self.save(false);
+                    self.save_and_close();
                 }
             }
             (1, ConfirmAction::CloseTab(id)) => self.close_tab(id, true),
-            (1, ConfirmAction::SaveOverChanged { doc }) => self.save_unchecked(doc),
+            (1, ConfirmAction::SaveOverChanged(request)) => self.begin_write(*request, true),
             (1, ConfirmAction::Exit) => {
                 // The edits are discarded: so are their journals.
                 self.instance = None;
@@ -2859,7 +2865,13 @@ pub(super) fn follow_chunked(d: &mut Document, tx: &Sender<Msg>, waker: &Waker) 
 /// Reopens the document from disk. With `append`, the file is assumed to have only grown, so
 /// the existing line index is carried over and indexing resumes where it stopped.
 pub(super) fn reload(d: &mut Document, tx: &Sender<Msg>, waker: &Waker, append: bool) {
+    // Only one outstanding read may consume the pending reload state. The new
+    // watcher compares the reopened file with the latest metadata after installation.
+    if d.reloading || !d.is_ready() || d.save_job.is_some() {
+        return;
+    }
     let Some(path) = d.path.clone() else { return };
+    d.reload_version = d.version;
     d.reload_prefix = if append {
         Some(d.buf.index.prefix_checkpoints(d.buf.source.len()))
     } else {

@@ -270,6 +270,7 @@ pub static ZH: &[(&str, &str)] = &[
     ("Saved as {enc} ({size}) in {secs}s.", "已保存为 {enc}（{size}），用时 {secs} 秒。"),
     ("Saved as {enc} ({size}).", "已保存为 {enc}（{size}）。"),
     ("Cancelled. The file on disk was not modified.", "已取消。磁盘上的文件未被修改。"),
+    ("The replacement contains characters that {enc} cannot encode.", "替换文本包含无法用 {enc} 编码的字符。"),
     ("Document is read-only", "文档为只读"),
     ("Counting matches", "正在统计匹配"),
     ("Document changed during replace; nothing replaced", "替换期间文档已更改；未替换任何内容"),
