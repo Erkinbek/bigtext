@@ -10,6 +10,7 @@ use super::filter_panel::fmt_count;
 use super::i18n::{tr, trf};
 use super::tasks::TaskOutcome;
 use super::BigTextApp;
+use crate::menus;
 
 /// A longer line is not parsed.
 const LINE_MAX: u64 = 64 * 1024;
@@ -107,7 +108,7 @@ impl BigTextApp {
                                     {
                                         resp.on_hover_text(&f.value);
                                     }
-                                    ui.menu_button("…", |ui| {
+                                    menus::button(ui, "…", |ui| {
                                         if ui.button(tr("Filter: lines with this value")).clicked()
                                         {
                                             act = Some(Act::Filter(query_for(f, syntax), false));

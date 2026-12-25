@@ -26,6 +26,7 @@ use super::commands::{key_text, Cmd};
 use super::document::Document;
 use super::i18n::{tr, trf};
 use super::BigTextApp;
+use crate::menus;
 use crate::view::table_view::{self, TableAction};
 
 /// A button, or the line between two groups of them.
@@ -124,7 +125,7 @@ impl BigTextApp {
             }
         }
         if fit < items.len() {
-            ui.menu_button("»", |ui| {
+            menus::button(ui, "»", |ui| {
                 for item in &items[fit..] {
                     if let Button(cmd, glyph) = *item {
                         let on = self.is_on(cmd);
@@ -205,7 +206,7 @@ impl BigTextApp {
                 self.csv_on_bar(ui, e, &s, &mut out);
             }
             if fit < CSV.len() {
-                ui.menu_button("»", |ui| {
+                menus::button(ui, "»", |ui| {
                     for &e in &CSV[fit..] {
                         self.csv_in_menu(ui, e, &s, &mut out);
                     }
@@ -280,14 +281,16 @@ impl BigTextApp {
                         if tool(ui, &custom_label(c), tip, true, s.custom_on(c)) {
                             out.split = Some(c);
                         }
-                        ui.menu_button("▾", |ui| custom_field(ui, out))
+                        menus::button(ui, "▾", |ui| custom_field(ui, out))
                             .response
                             .on_hover_text(tr("Choose the character"));
                     }
                     None => {
-                        ui.menu_button(format!("{} ▾", tr("Custom")), |ui| custom_field(ui, out))
-                            .response
-                            .on_hover_text(tip);
+                        menus::button(ui, format!("{} ▾", tr("Custom")), |ui| {
+                            custom_field(ui, out)
+                        })
+                        .response
+                        .on_hover_text(tip);
                     }
                 }
             }
@@ -298,7 +301,7 @@ impl BigTextApp {
                     tr("What to do with the selected columns")
                 };
                 ui.add_enabled_ui(s.table, |ui| {
-                    ui.menu_button(columns_label(s), |ui| columns_menu(ui, s, out))
+                    menus::button(ui, columns_label(s), |ui| columns_menu(ui, s, out))
                         .response
                         .on_hover_text(tip);
                 });
@@ -329,7 +332,7 @@ impl BigTextApp {
             }
             Csv::ExportAs => {
                 ui.add_enabled_ui(s.table, |ui| {
-                    ui.menu_button(format!("{} ▾", icon::FILE_ARROW_DOWN), |ui| {
+                    menus::button(ui, format!("{} ▾", icon::FILE_ARROW_DOWN), |ui| {
                         export_menu(ui, out)
                     })
                     .response
@@ -341,7 +344,7 @@ impl BigTextApp {
                     return;
                 };
                 ui.add_enabled_ui(s.table, |ui| {
-                    ui.menu_button(format!("{} ▾", tr("Header")), |ui| {
+                    menus::button(ui, format!("{} ▾", tr("Header")), |ui| {
                         table_view::header_menu(ui, d)
                     });
                 });
@@ -376,7 +379,7 @@ impl BigTextApp {
             }
             Csv::Custom => {
                 let label = s.custom.map_or(tr("Custom").to_string(), custom_label);
-                ui.menu_button(label, |ui| {
+                menus::button(ui, label, |ui| {
                     if let Some(c) = s.custom {
                         if ui.button(tr("Split at your own character")).clicked() {
                             out.split = Some(c);
@@ -389,7 +392,7 @@ impl BigTextApp {
             }
             Csv::Columns => {
                 ui.add_enabled_ui(s.table, |ui| {
-                    ui.menu_button(columns_label(s), |ui| columns_menu(ui, s, out));
+                    menus::button(ui, columns_label(s), |ui| columns_menu(ui, s, out));
                 });
             }
             Csv::Delete => {
@@ -429,7 +432,7 @@ impl BigTextApp {
             }
             Csv::ExportAs => {
                 ui.add_enabled_ui(s.table, |ui| {
-                    ui.menu_button(tr("Export the table as"), |ui| export_menu(ui, out));
+                    menus::button(ui, tr("Export the table as"), |ui| export_menu(ui, out));
                 });
             }
             Csv::Header => {
@@ -437,7 +440,7 @@ impl BigTextApp {
                     return;
                 };
                 ui.add_enabled_ui(s.table, |ui| {
-                    ui.menu_button(tr("Header"), |ui| table_view::header_menu(ui, d));
+                    menus::button(ui, tr("Header"), |ui| table_view::header_menu(ui, d));
                 });
             }
         }

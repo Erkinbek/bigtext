@@ -9,6 +9,7 @@ use bigtext::timestamp;
 
 use super::i18n::{tr, trf};
 use super::{BigTextApp, Msg};
+use crate::menus;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LinkMode {
@@ -279,7 +280,7 @@ impl BigTextApp {
             .map(|x| (x.id, x.title.clone()))
             .collect();
         ui.add_enabled_ui(!tabs.is_empty() || linked.is_some(), |ui| {
-            ui.menu_button(tr("Link scrolling with"), |ui| {
+            menus::button(ui, tr("Link scrolling with"), |ui| {
                 for m in LinkMode::ALL {
                     if ui.radio(self.link_mode == m, tr(m.label())).clicked() {
                         self.link_mode = m;

@@ -16,6 +16,7 @@ use bigtext::jobs::{self, human_bytes, Waker};
 use super::i18n::{tr, trf};
 use super::shell::ShellAction;
 use super::BigTextApp;
+use crate::menus;
 
 /// Names never shown: version control and system clutter, as Sublime Text hides them.
 const HIDDEN: &[&str] = &[
@@ -430,7 +431,7 @@ impl BigTextApp {
                         .sense(egui::Sense::click()),
                 )
                 .on_hover_text(display_path(&root));
-            head.context_menu(|ui| folder_menu(ui, &root, true, &mut act));
+            menus::context(&head, |ui| folder_menu(ui, &root, true, &mut act));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button("×")
@@ -546,7 +547,7 @@ impl BigTextApp {
                                         Act::Open(entry.path.clone())
                                     });
                                 }
-                                r.context_menu(|ui| {
+                                menus::context(&r, |ui| {
                                     if entry.dir {
                                         folder_menu(ui, &entry.path, false, &mut act);
                                     } else {

@@ -264,6 +264,7 @@ pub static ZH_TW: &[(&str, &str)] = &[
     ("Deleted {cols} from all {n} lines; wrote {size} in {secs}s.", "已從全部 {n} 行中刪除 {cols}；寫入 {size}，用時 {secs} 秒。"),
     ("Saved {size} in {secs}s.", "已儲存 {size}，用時 {secs} 秒。"),
     ("Saved {size}.", "已儲存 {size}。"),
+    ("The oldest undo steps were dropped: they need too much memory.", "最早的復原步驟已捨棄：它們占用的記憶體過多。"),
     ("Rewrote all {n} lines; wrote {size} in {secs}s.", "已重寫全部 {n} 行；寫入 {size}，用時 {secs} 秒。"),
     ("Saved as {enc} ({size}). {n} characters do not exist in {enc} and were written as “?”.", "已儲存為 {enc}（{size}）。有 {n} 個字元在 {enc} 中不存在，已寫為「?」。"),
     ("Saved as {enc} ({size}). The file had {n} unreadable characters; they were written as “�”.", "已儲存為 {enc}（{size}）。檔案中有 {n} 個無法讀取的字元，已寫為「�」。"),

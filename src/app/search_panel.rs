@@ -16,6 +16,7 @@ use super::document::Document;
 use super::i18n::{tr, trf};
 use super::match_values::{SendTo, ValuesTo};
 use super::{BigTextApp, Msg};
+use crate::menus;
 
 /// Maximum number of results kept by "Find All".
 pub const RESULT_CAP: usize = 1_000_000;
@@ -517,7 +518,7 @@ impl BigTextApp {
                     .on_hover_text(tip);
             }
             self.history_button(ui);
-            ui.menu_button("★", |ui| self.saved_menu(ui))
+            menus::button(ui, "★", |ui| self.saved_menu(ui))
                 .response
                 .on_hover_text(tr("Saved searches"));
             self.ai_button(ui);
@@ -785,7 +786,7 @@ impl BigTextApp {
             ui.spacing_mut().interact_size.y = WINDOW_FIELD_HEIGHT;
             self.find_field(ui, width, Some(WINDOW_FIELD_MARGIN), act);
             self.history_button(ui);
-            ui.menu_button("★", |ui| self.saved_menu(ui))
+            menus::button(ui, "★", |ui| self.saved_menu(ui))
                 .response
                 .on_hover_text(tr("Saved searches"));
             self.ai_button(ui);
@@ -966,7 +967,7 @@ impl BigTextApp {
     fn history_button(&mut self, ui: &mut egui::Ui) {
         let history = self.search.history.clone();
         ui.add_enabled_ui(!history.is_empty(), |ui| {
-            ui.menu_button("▾", |ui| {
+            menus::button(ui, "▾", |ui| {
                 for h in history {
                     let label: String = h.chars().take(80).collect();
                     if ui.button(RichText::new(label).monospace()).clicked() {
@@ -1546,7 +1547,7 @@ fn send_menu(
 ) -> (egui::Rect, Option<SendTo>) {
     let mut to = None;
     let button = egui::Button::new(format!("{name} ▾")).small();
-    let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+    let r = menus::custom_button(ui, button, |ui| {
         for (label, t) in [
             (tr("Save to a file…"), SendTo::File),
             (tr("Copy"), SendTo::Clipboard),
@@ -1559,7 +1560,8 @@ fn send_menu(
                 ui.close();
             }
         }
-    });
+    })
+    .response;
     let rect = r.rect;
     r.on_hover_text(tip);
     (rect, to)

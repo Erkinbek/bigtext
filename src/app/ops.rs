@@ -17,7 +17,7 @@ use bigtext::jobs::{self, human_bytes, CancelToken, Progress};
 use bigtext::replace::{self, Collected, ReplaceStats, Template};
 use bigtext::save::{self, SaveError, Transform};
 use bigtext::search::Matcher;
-use bigtext::text::Batch;
+use bigtext::text::{Batch, Rebased};
 
 use super::ai_panel::State as AiState;
 use super::document::{Banner, DocState, FileStamp};
@@ -26,6 +26,8 @@ use super::{open_worker, same_path, BigTextApp, Confirm, ConfirmAction, Msg, Ope
 
 /// Replacements up to this count are applied as undoable piece-table edits.
 pub const UNDO_THRESHOLD: usize = 50_000;
+/// Deleted text a document keeps in memory after a save, so that undo can bring it back.
+const UNDO_KEPT_MAX: u64 = 256 << 20;
 
 pub struct SaveJob {
     pub cancel: CancelToken,
@@ -151,6 +153,8 @@ pub struct TempWritten {
     pub stats: ReplaceStats,
     pub kind: WriteKind,
     pub elapsed: Duration,
+    /// The undo history for the file as saved; `None` when it does not outlive this write.
+    pub history: Option<Rebased>,
 }
 
 pub struct Finalized {
@@ -163,6 +167,7 @@ pub struct Finalized {
     pub elapsed: Duration,
     /// The document's file as it was opened, which a failed save puts the edits back on.
     pub opened: FileStamp,
+    pub history: Option<Rebased>,
 }
 
 /// What a save writes: the text as it is, with other line breaks, or in another encoding.
@@ -377,6 +382,10 @@ impl BigTextApp {
             progress: progress.clone(),
             label: super::i18n::tr(label).into(),
         });
+        // Other writes change the text on disk: the steps are not for that.
+        let history = matches!(spec, WriteSpec::Identity)
+            .then(|| d.history())
+            .flatten();
         let snap = d.buf.snapshot();
         let tx = self.tx.clone();
         let waker = self.waker.clone();
@@ -456,6 +465,9 @@ impl BigTextApp {
                 WriteSpec::Sort { spec, eol } => Transform::Sort { spec: *spec, eol },
             };
             let r = save::write_temp(&snap, &target, transform, &cancel, &progress);
+            let history = history
+                .filter(|_| r.is_ok())
+                .map(|h| snap.rebase_history(&h, UNDO_KEPT_MAX, &cancel));
             drop(snap);
             let msg = match r {
                 Ok((temp, stats)) => Msg::TempWritten(Box::new(TempWritten {
@@ -469,6 +481,7 @@ impl BigTextApp {
                     stats,
                     kind,
                     elapsed: t.elapsed(),
+                    history,
                 })),
                 Err(SaveError::Cancelled) => Msg::JobFailed { doc: id, msg: None },
                 Err(SaveError::Io(e)) => Msg::JobFailed {
@@ -558,6 +571,7 @@ impl BigTextApp {
                 kind: tw.kind,
                 elapsed: tw.elapsed,
                 opened,
+                history: tw.history,
             })));
             waker();
         });
@@ -568,6 +582,7 @@ impl BigTextApp {
         let mut close = None;
         let mut error = None;
         let mut notice = None;
+        let mut saved = false;
         let Some(d) = self.docs.iter_mut().find(|d| d.id == f.doc) else {
             return;
         };
@@ -602,12 +617,13 @@ impl BigTextApp {
                 if !matches!(f.kind, WriteKind::Transcode(_)) {
                     det.codec.enc = codec.enc;
                 }
-                d.install(
-                    o.source,
-                    det,
-                    if same { f.prefix } else { None },
-                    waker.clone(),
-                );
+                let prefix = if same { f.prefix } else { None };
+                let undo_limited = f.history.as_ref().is_some_and(|h| h.limited);
+                match f.history {
+                    Some(h) => d.install_saved(o.source, det, prefix, h, waker.clone()),
+                    None => d.install(o.source, det, prefix, waker.clone()),
+                }
+                saved = true;
                 d.eol_on_save = None;
                 d.eol_lone_cr = false;
                 let secs = f.elapsed.as_secs_f64();
@@ -654,6 +670,11 @@ impl BigTextApp {
                 if lossy {
                     self.announcement = Some(text.clone());
                     d.banner = Some(Banner::Info(text));
+                } else if undo_limited {
+                    notice = Some(format!(
+                        "{text} {}",
+                        tr("The oldest undo steps were dropped: they need too much memory.")
+                    ));
                 } else {
                     notice = Some(text);
                 }
@@ -685,6 +706,9 @@ impl BigTextApp {
                 error = Some(msg);
                 super::watch(d, self.tx.clone(), waker);
             }
+        }
+        if saved {
+            self.journal_saved(f.doc);
         }
         if let Some(e) = error {
             self.error = Some(e);
@@ -1079,6 +1103,7 @@ mod tests {
             stats: ReplaceStats::default(),
             kind: WriteKind::Save,
             elapsed: Duration::ZERO,
+            history: None,
         });
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -1095,7 +1120,73 @@ mod tests {
         let text = d
             .is_ready()
             .then(|| snap.read(0..snap.len()).unwrap().to_vec());
-        (d.state.clone(), text, d.buf.add_bytes_from(0))
+        let mut add = Vec::new();
+        d.buf.copy_add_bytes(0, d.buf.add_len(), &mut add);
+        (d.state.clone(), text, add)
+    }
+
+    /// Runs a started save to its end.
+    fn finish_save(app: &mut BigTextApp) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.docs[app.active].save_job.is_some() {
+            app.poll_messages();
+            assert!(Instant::now() < deadline, "the save did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.error.is_none(), "{:?}", app.error);
+    }
+
+    /// Cut everything, save, undo: the text is back and the file on disk is not touched; redo
+    /// goes back to what was saved. Typing right after a save is a step of its own.
+    #[test]
+    fn undo_goes_back_past_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\r\ntwo\r\n").unwrap();
+        let mut app = crate::app::test_app();
+        let o = open_worker(&path, None, bigtext::file::OpenMode::Auto).unwrap();
+        let mut d = Document::loading(98, path.clone());
+        d.install(o.source, o.detected, None, app.waker.clone());
+        app.docs.push(d);
+        app.active = app.docs.len() - 1;
+        let text = |app: &BigTextApp| {
+            let snap = app.docs[app.active].buf.snapshot();
+            let t = snap.read(0..snap.len()).unwrap().to_vec();
+            String::from_utf8(t).unwrap()
+        };
+        let i = app.active;
+
+        app.docs[i].select(0, 10);
+        app.docs[i].delete_selection();
+        app.save(false);
+        finish_save(&mut app);
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert!(!app.docs[i].is_modified());
+
+        app.docs[i].undo();
+        assert_eq!(text(&app), "one\r\ntwo\r\n");
+        assert!(app.docs[i].is_modified());
+        assert_eq!(app.docs[i].line_ending, LineEnding::CrLf);
+        assert_eq!(app.docs[i].selection(), (0, 10));
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        app.docs[i].redo();
+        assert_eq!(text(&app), "");
+        assert!(!app.docs[i].is_modified());
+
+        app.docs[i].insert_text("a");
+        app.save(false);
+        finish_save(&mut app);
+        app.docs[i].insert_text("b");
+        app.docs[i].undo();
+        assert_eq!(text(&app), "a");
+        assert!(!app.docs[i].is_modified());
+        app.docs[i].undo();
+        app.docs[i].undo();
+        assert_eq!(text(&app), "one\r\ntwo\r\n");
+        // The text back on disk.
+        app.save(false);
+        finish_save(&mut app);
+        assert_eq!(std::fs::read(&path).unwrap(), b"one\r\ntwo\r\n");
     }
 
     #[test]

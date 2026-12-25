@@ -267,6 +267,7 @@ pub static PT: &[(&str, &str)] = &[
     ("Deleted {cols} from all {n} lines; wrote {size} in {secs}s.", "Excluído(s): {cols}, em todas as {n} linhas; {size} gravados em {secs}s."),
     ("Saved {size} in {secs}s.", "{size} salvos em {secs}s."),
     ("Saved {size}.", "{size} salvos."),
+    ("The oldest undo steps were dropped: they need too much memory.", "Os passos de desfazer mais antigos foram descartados: precisam de memória demais."),
     ("Rewrote all {n} lines; wrote {size} in {secs}s.", "Todas as {n} linhas reescritas; {size} gravados em {secs}s."),
     ("Saved as {enc} ({size}). {n} characters do not exist in {enc} and were written as “?”.", "Salvo como {enc} ({size}). {n} caracteres não existem em {enc} e foram gravados como “?”."),
     ("Saved as {enc} ({size}). The file had {n} unreadable characters; they were written as “�”.", "Salvo como {enc} ({size}). O arquivo tinha {n} caracteres ilegíveis; foram gravados como “�”."),

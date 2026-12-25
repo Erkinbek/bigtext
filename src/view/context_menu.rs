@@ -1,7 +1,8 @@
 //! A right-click menu that every right click opens.
 
+use crate::menus;
 use egui::containers::menu::MenuState;
-use egui::{Id, PointerButton, Popup, PopupCloseBehavior, Response, Ui};
+use egui::{Id, Popup, PopupCloseBehavior, Response, Ui};
 
 /// The menu's id. The line numbers have a menu of their own on the same widget as the text: with
 /// one id the second would open in the width of the first.
@@ -28,15 +29,12 @@ pub fn show(resp: &Response, on_lines: bool, add_contents: impl FnOnce(&mut Ui))
         // A submenu left open belongs to the old place.
         MenuState::from_id(&resp.ctx, id, |s| s.open_item = None);
     }
-    let right = resp
-        .ctx
-        .input(|i| i.pointer.button_clicked(PointerButton::Secondary));
     Popup::context_menu(resp)
         .id(id)
-        .close_behavior(match (again, right) {
-            (true, _) => PopupCloseBehavior::IgnoreClicks,
-            (false, true) => PopupCloseBehavior::CloseOnClickOutside,
-            (false, false) => PopupCloseBehavior::CloseOnClick,
+        .close_behavior(if again {
+            PopupCloseBehavior::IgnoreClicks
+        } else {
+            PopupCloseBehavior::CloseOnClickOutside
         })
-        .show(add_contents);
+        .show(menus::scrollable(again, add_contents));
 }

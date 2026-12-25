@@ -197,6 +197,16 @@ impl PieceTree {
         self.leaves[leaf].pieces[idx]
     }
 
+    /// Document offset where piece `index` starts (the end for `index == len()`).
+    pub fn offset_of(&self, index: usize) -> u64 {
+        if index >= self.len() {
+            return self.bytes();
+        }
+        let (leaf, idx) = self.locate(index);
+        let before = &self.leaves[leaf].pieces[..idx];
+        self.sums[leaf].bytes + before.iter().map(|p| p.len).sum::<u64>()
+    }
+
     /// All pieces with their document offsets, from the start.
     pub fn iter(&self) -> Iter<'_> {
         Iter {

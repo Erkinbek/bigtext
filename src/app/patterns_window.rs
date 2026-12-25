@@ -14,6 +14,7 @@ use super::filter_panel::fmt_count;
 use super::i18n::{tr, trf};
 use super::tasks::TaskOutcome;
 use super::BigTextApp;
+use crate::menus;
 
 #[derive(Default)]
 pub struct PatternsData {
@@ -241,7 +242,7 @@ impl BigTextApp {
                             if resp.clicked() && !stale {
                                 act = Some(Act::Filter(t.text.clone(), false));
                             }
-                            resp.context_menu(|ui| {
+                            menus::context(&resp, |ui| {
                                 if ui.button(tr("Filter: these lines")).clicked() {
                                     act = Some(Act::Filter(t.text.clone(), false));
                                     ui.close();

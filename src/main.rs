@@ -5,6 +5,7 @@ mod app;
 mod bench_ui;
 mod cli;
 mod instance;
+mod menus;
 mod self_test;
 #[cfg(target_os = "linux")]
 mod startup_notify;

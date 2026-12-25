@@ -16,6 +16,7 @@ use super::filter_panel::{file_name, fmt_count};
 use super::i18n::{tr, trf};
 use super::tasks::{self, TaskOutcome};
 use super::BigTextApp;
+use crate::menus;
 
 #[derive(Default)]
 pub struct DumpData {
@@ -224,7 +225,7 @@ impl BigTextApp {
                         if resp.clicked() && !stale {
                             act = Some(Act::Goto(t.first));
                         }
-                        resp.context_menu(|ui| {
+                        menus::context(&resp, |ui| {
                             let ready = g.done && !stale;
                             if ui.add_enabled(ready, egui::Button::new(tr("Show its rows"))).clicked() {
                                 act = Some(Act::Rows(t.name.clone()));

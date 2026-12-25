@@ -267,6 +267,7 @@ pub static TR: &[(&str, &str)] = &[
     ("Deleted {cols} from all {n} lines; wrote {size} in {secs}s.", "{n} satırın tümünden {cols} silindi; {secs} sn'de {size} yazıldı."),
     ("Saved {size} in {secs}s.", "{secs} sn'de {size} kaydedildi."),
     ("Saved {size}.", "{size} kaydedildi."),
+    ("The oldest undo steps were dropped: they need too much memory.", "En eski geri alma adımları atıldı: çok fazla bellek gerektiriyorlar."),
     ("Rewrote all {n} lines; wrote {size} in {secs}s.", "{n} satırın tümü yeniden yazıldı; {secs} sn'de {size} yazıldı."),
     ("Saved as {enc} ({size}). {n} characters do not exist in {enc} and were written as “?”.", "{enc} olarak kaydedildi ({size}). {n} karakter {enc} içinde bulunmuyor ve “?” olarak yazıldı."),
     ("Saved as {enc} ({size}). The file had {n} unreadable characters; they were written as “�”.", "{enc} olarak kaydedildi ({size}). Dosyada okunamayan {n} karakter vardı; “�” olarak yazıldı."),

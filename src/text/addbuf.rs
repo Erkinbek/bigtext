@@ -91,14 +91,20 @@ impl AddBuf {
         start == end || self.chunk_index(start) == self.chunk_index(end - 1)
     }
 
-    /// A copy of the bytes from `from` to the end.
-    pub fn copy_from(&self, from: u64) -> Vec<u8> {
-        let from = from.min(self.len);
-        let mut out = Vec::with_capacity((self.len - from) as usize);
-        for (s, c) in self.chunks[self.chunk_index(from)..].iter() {
-            out.extend_from_slice(&c[from.saturating_sub(*s) as usize..]);
+    /// Appends a copy of the bytes of `start..end`, whatever chunks they are in, to `out`.
+    pub fn copy_range(&self, start: u64, end: u64, out: &mut Vec<u8>) {
+        let end = end.min(self.len);
+        if start >= end {
+            return;
         }
-        out
+        out.reserve((end - start) as usize);
+        for (s, c) in self.chunks[self.chunk_index(start)..].iter() {
+            if *s >= end {
+                break;
+            }
+            let to = (end - s).min(c.len() as u64) as usize;
+            out.extend_from_slice(&c[start.saturating_sub(*s) as usize..to]);
+        }
     }
 
     #[cfg(test)]

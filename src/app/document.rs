@@ -10,7 +10,7 @@ use bigtext::file::{self, Source};
 use bigtext::index::{self, LineIndex};
 use bigtext::jobs::{CancelToken, Waker};
 use bigtext::text::rows;
-use bigtext::text::{Swap, TextBuf};
+use bigtext::text::{History, Rebased, Swap, TextBuf};
 
 /// Line commands (duplicate/delete line) scan at most this far on the UI thread; longer lines
 /// can still be selected and edited.
@@ -614,6 +614,63 @@ impl Document {
         self.state = DocState::Ready;
     }
 
+    /// The swaps of the undo and redo steps, for a save to carry them over; `None` without any.
+    pub fn history(&self) -> Option<History> {
+        let swaps = |g: &[UndoGroup]| g.iter().map(|g| g.swaps.clone()).collect::<Vec<_>>();
+        (!self.undo.is_empty() || !self.redo.is_empty()).then(|| History {
+            undo: swaps(&self.undo),
+            redo: swaps(&self.redo),
+        })
+    }
+
+    /// [`Self::install`] of the file this document was just saved to as it is, with the undo
+    /// history kept: undoing past the save brings the text from before it back.
+    pub fn install_saved(
+        &mut self,
+        source: Arc<Source>,
+        mut det: Detected,
+        prefix: Option<Vec<u64>>,
+        rebased: Rebased,
+        waker: Waker,
+    ) {
+        if source.len() != rebased.len {
+            // Another program wrote to it already: the steps are not for this text.
+            self.install(source, det, prefix, waker);
+            return;
+        }
+        // The steps' text is read as before: a file saved empty tells nothing about it.
+        det.codec = self.buf.codec;
+        if det.line_ending == LineEnding::Unknown {
+            det.line_ending = self.line_ending;
+        }
+        let (mut undo, mut redo) = (
+            std::mem::take(&mut self.undo),
+            std::mem::take(&mut self.redo),
+        );
+        let (state, lang) = (self.content_state, self.sniffed_lang);
+        self.install(source, det, prefix, waker);
+        if self.buf.is_empty() {
+            self.sniffed_lang = lang;
+        }
+        self.content_state = state;
+        self.saved_content_state = state;
+        let history = self.buf.adopt(rebased);
+        let keep = |groups: &mut Vec<UndoGroup>, swaps: Vec<Vec<Swap>>| {
+            // The oldest ones may have been left out.
+            groups.drain(..groups.len() - swaps.len());
+            for (g, s) in groups.iter_mut().zip(swaps) {
+                g.swaps = s;
+            }
+        };
+        keep(&mut undo, history.undo);
+        keep(&mut redo, history.redo);
+        if let Some(last) = undo.last_mut() {
+            // Typing on is a step of its own, so that Undo stops at the saved text.
+            last.kind = EditKind::Other;
+        }
+        (self.undo, self.redo) = (undo, redo);
+    }
+
     /// The format highlighting uses when none was chosen: from the extension, otherwise from
     /// the content.
     pub fn auto_lang(&self) -> crate::view::highlight::Lang {
@@ -643,6 +700,12 @@ impl Document {
 
     pub fn is_modified(&self) -> bool {
         self.content_state != self.saved_content_state
+    }
+
+    /// Whether closing the document loses something. An untitled one whose text was all deleted
+    /// is modified, but there is nothing in it to save.
+    pub fn has_unsaved(&self) -> bool {
+        self.is_modified() && !(self.path.is_none() && self.buf.is_empty())
     }
 
     pub fn is_ready(&self) -> bool {
@@ -1117,9 +1180,9 @@ impl Document {
         if !self.is_ready() || self.save_job.is_some() {
             return;
         }
-        if let Some(g) = self.undo.pop() {
-            for s in g.swaps.iter().rev() {
-                self.buf.apply(s, false);
+        if let Some(mut g) = self.undo.pop() {
+            for s in g.swaps.iter_mut().rev() {
+                self.buf.step(s, false);
             }
             for &(at, removed, inserted) in g.edits.iter().rev() {
                 self.shift_bookmarks(at..at + inserted, removed);
@@ -1138,9 +1201,9 @@ impl Document {
         if !self.is_ready() || self.save_job.is_some() {
             return;
         }
-        if let Some(g) = self.redo.pop() {
-            for s in &g.swaps {
-                self.buf.apply(s, true);
+        if let Some(mut g) = self.redo.pop() {
+            for s in &mut g.swaps {
+                self.buf.step(s, true);
             }
             for &(at, removed, inserted) in &g.edits {
                 self.shift_bookmarks(at..at + removed, inserted);

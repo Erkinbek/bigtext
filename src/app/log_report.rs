@@ -14,6 +14,7 @@ use super::filter_panel::{file_name, fmt_count};
 use super::i18n::{tr, trf};
 use super::tasks::{self, TaskOutcome};
 use super::BigTextApp;
+use crate::menus;
 
 #[derive(Default)]
 pub struct ReportData {
@@ -253,7 +254,7 @@ impl BigTextApp {
                             if resp.clicked() && !stale {
                                 act = Some(Act::FilterUrl(u.url.clone()));
                             }
-                            resp.context_menu(|ui| {
+                            menus::context(&resp, |ui| {
                                 if ui.add_enabled(!stale, egui::Button::new(tr("Filter: the requests to this URL"))).clicked() {
                                     act = Some(Act::FilterUrl(u.url.clone()));
                                     ui.close();

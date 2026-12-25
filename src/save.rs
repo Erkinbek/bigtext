@@ -245,8 +245,30 @@ impl std::fmt::Display for SaveError {
     }
 }
 
-/// Temp file next to `target` (same volume, so the final rename is atomic).
+/// The file a save to `target` writes: `target` itself or, for a symbolic link, the file it leads
+/// to (which need not exist). A rename onto the link would put a file in its place and leave the
+/// linked one with the old text.
+fn behind_link(target: &Path) -> PathBuf {
+    let mut path = target.to_path_buf();
+    // As many links in a row as Linux follows.
+    for _ in 0..40 {
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            break;
+        }
+        let Ok(to) = fs::read_link(&path) else { break };
+        // A relative link starts from the link's folder.
+        path = match path.parent() {
+            Some(dir) => dir.join(to),
+            None => to,
+        };
+    }
+    path
+}
+
+/// Temp file next to `target` (same volume, so the final rename is atomic), or next to the file
+/// it leads to when it is a symbolic link.
 pub fn temp_path_for(target: &Path) -> PathBuf {
+    let target = &behind_link(target);
     let dir = target
         .parent()
         .map(Path::to_path_buf)
@@ -266,20 +288,27 @@ pub fn temp_path_for(target: &Path) -> PathBuf {
 }
 
 /// Creates `temp` (from [`temp_path_for`]) for writing; it must not exist yet. On Unix, when
-/// `target` exists, the new file takes its permission bits before anything is written, so the
-/// text of a private file is never readable by others while it is saved. (On Windows
-/// `ReplaceFileW` gives the replacement the original's attributes and ACLs.)
+/// `target` exists, the new file takes its owner, group and permission bits before anything is
+/// written, so the text of a private file is never readable by others while it is saved. (On
+/// Windows `ReplaceFileW` gives the replacement the original's attributes and ACLs.)
+///
+/// Fails when `target` exists and may not be written: on Unix the rename in [`finalize`] would
+/// replace it all the same (on Windows `ReplaceFileW` refuses). Also fails for a folder or a
+/// device: root could replace `/dev/null` with a file.
 pub fn create_temp(temp: &Path, target: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    check_writable(target)?;
     let mut options = File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    let original = fs::metadata(target).ok().map(|m| m.permissions());
+    let original = fs::metadata(target).ok();
+    #[cfg(unix)]
+    if original.as_ref().is_some_and(|m| !m.is_file()) {
+        return Err(io::Error::other("not a regular file"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        if original.as_ref().is_some_and(fs::Permissions::readonly) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
         if original.is_some() {
             // The owner only, until the original's bits are set below.
             options.mode(0o600);
@@ -290,13 +319,55 @@ pub fn create_temp(temp: &Path, target: &Path) -> io::Result<File> {
     let file = options.open(temp)?;
     #[cfg(unix)]
     {
-        if let Some(perm) = original {
-            // As in `finalize`: a file system without Unix permissions (FAT, some network
-            // shares) does not stop the save.
-            let _ = file.set_permissions(perm);
+        if let Some(original) = original {
+            take_access(&file, &original);
         }
     }
     Ok(file)
+}
+
+/// Gives `file` the owner, group and permission bits of `original`, as far as this process may: a
+/// file saved by root stays its user's, one shared by a group stays the group's. A file system
+/// without Unix permissions (FAT, some network shares) does not stop the save.
+#[cfg(unix)]
+fn take_access(file: &File, original: &fs::Metadata) {
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+    let mut mode = original.permissions().mode() & 0o7777;
+    if let Ok(m) = file.metadata() {
+        let (uid, gid) = (original.uid(), original.gid());
+        if (m.uid(), m.gid()) != (uid, gid) && fchown(file, Some(uid), Some(gid)).is_err() {
+            // Only root gives a file away; a member of the group may still set the group.
+            let group_kept = m.gid() == gid || fchown(file, None, Some(gid)).is_ok();
+            // Programs that run as the file's owner or group must not get this user's rights.
+            mode &= 0o1777;
+            if !group_kept {
+                // This user's group gets no more than everybody had.
+                mode = mode & !0o070 | (mode & 0o007) << 3;
+            }
+        }
+    }
+    // After the owner: changing it clears the set-user-ID bits.
+    let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+}
+
+/// An error when `path` exists and this process may not write to it. A rename asks only for
+/// write permission on the folder, so without this a save would replace a read-only file. Other
+/// errors (no such file, a file system that cannot tell) are left to the save itself.
+#[cfg(unix)]
+fn check_writable(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return Ok(());
+    };
+    // SAFETY: `c` is a NUL-terminated string that lives through the call.
+    if unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::W_OK, libc::AT_EACCESS) } == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => Err(e),
+        _ => Ok(()),
+    }
 }
 
 pub fn backup_path_for(target: &Path) -> PathBuf {
@@ -308,7 +379,9 @@ pub fn backup_path_for(target: &Path) -> PathBuf {
 /// Human-readable message for an I/O error while saving.
 pub fn describe(e: &io::Error, path: &Path) -> String {
     let p = crate::file::display_path(path);
-    match e.raw_os_error() {
+    // Windows error codes; the same numbers mean other things elsewhere (5 is EIO on Linux).
+    let windows = e.raw_os_error().filter(|_| cfg!(windows));
+    match windows {
         Some(32) | Some(33) => {
             format!("“{p}” is in use by another process. Close it there and try again.")
         }
@@ -316,7 +389,16 @@ pub fn describe(e: &io::Error, path: &Path) -> String {
         Some(112) | Some(39) => format!("Not enough disk space to save “{p}”."),
         Some(1224) => format!("“{p}” is still mapped by another program."),
         _ => match e.kind() {
-            io::ErrorKind::PermissionDenied => format!("Access denied writing “{p}”."),
+            io::ErrorKind::PermissionDenied => {
+                format!("Access denied writing “{p}”. The file or its folder may be read-only.")
+            }
+            io::ErrorKind::StorageFull => format!("Not enough disk space to save “{p}”."),
+            io::ErrorKind::QuotaExceeded => {
+                format!("Could not save “{p}”: your disk quota is used up.")
+            }
+            io::ErrorKind::ReadOnlyFilesystem => {
+                format!("Could not save “{p}”: its disk is read-only.")
+            }
             io::ErrorKind::NotFound => format!("Folder not found for “{p}”."),
             _ => format!("Could not save “{p}”: {e}"),
         },
@@ -656,7 +738,7 @@ impl<W: Write> Sink<'_, W> {
 /// transient sharing violations (virus scanners, indexers). On failure the temp file is removed
 /// and the original is left as it was.
 pub fn finalize(temp: &Path, target: &Path, backup: bool) -> Result<(), String> {
-    let r = finalize_impl(temp, target, backup);
+    let r = finalize_impl(temp, &behind_link(target), backup);
     if r.is_err() {
         let _ = fs::remove_file(temp);
     }
@@ -695,10 +777,22 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
         v.push(0);
         v
     }
-    if !target.exists() {
+    let Ok(meta) = fs::metadata(target) else {
         return rename_retry(temp, target).map_err(|e| describe(&e, target));
+    };
+    let failed = |code: u32| describe(&io::Error::from_raw_os_error(code as i32), target);
+    if meta.permissions().readonly() {
+        return Err(failed(5));
     }
-    // ReplaceFileW always gets a backup name so a half-finished replace can be undone.
+    // ReplaceFileW gives the new file the attributes, ACLs, streams and creation time of the old
+    // one, but in two renames: between them there is no file under the name, and a process killed
+    // there leaves none. So it works on a second name (a hard link) of the old file, and then one
+    // rename, which is atomic, puts the result in place. FAT and some network shares have no hard
+    // links: there it works on the file itself.
+    let link = temp.with_extension("link.tmp");
+    let linked = fs::hard_link(target, &link).is_ok();
+    let replaced: &Path = if linked { &link } else { target };
+    // It always gets a backup name so a half-finished replace can be undone.
     let user_bak = backup_path_for(target);
     let internal_bak = temp.with_extension("bak.tmp");
     let bak = if backup {
@@ -709,7 +803,7 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
     if backup && bak.exists() {
         let _ = fs::remove_file(&bak);
     }
-    let (wt, wr, wb) = (wide(target), wide(temp), wide(&bak));
+    let (wt, wr, wb) = (wide(replaced), wide(temp), wide(&bak));
     let mut last = 0u32;
     for attempt in 0..40 {
         // REPLACEFILE_IGNORE_MERGE_ERRORS = 2
@@ -724,16 +818,32 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
             )
         };
         if ok != 0 {
-            if !backup {
+            let moved = if linked {
+                rename_retry(&link, target)
+            } else {
+                Ok(())
+            };
+            if moved.is_err() {
+                // The old file is still in place, under the backup's name too.
+                let _ = fs::remove_file(&link);
+                let _ = fs::remove_file(&bak);
+            } else if !backup {
                 let _ = fs::remove_file(&internal_bak);
             }
-            return Ok(());
+            return moved.map_err(|e| {
+                // A rename onto a file open elsewhere says "access denied"; opening it to be
+                // renamed tells that it is in use.
+                use std::os::windows::fs::OpenOptionsExt;
+                const DELETE: u32 = 0x0001_0000;
+                let open = File::options().access_mode(DELETE).open(target);
+                describe(&open.err().unwrap_or(e), target)
+            });
         }
         last = unsafe { GetLastError() };
         match last {
             // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: original was moved to the backup name. Restore it.
             1177 => {
-                let _ = fs::rename(&bak, target);
+                let _ = fs::rename(&bak, replaced);
                 break;
             }
             // Sharing violation, access denied (scanners), unable to remove replaced, mapped file.
@@ -743,7 +853,10 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
             _ => break,
         }
     }
-    Err(describe(&io::Error::from_raw_os_error(last as i32), target))
+    if linked {
+        let _ = fs::remove_file(&link);
+    }
+    Err(failed(last))
 }
 
 #[cfg(windows)]
@@ -770,7 +883,9 @@ fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String>
         if meta.permissions().readonly() {
             return Err(describe(&io::ErrorKind::PermissionDenied.into(), target));
         }
-        let _ = fs::set_permissions(temp, meta.permissions());
+        if let Ok(f) = File::open(temp) {
+            take_access(&f, &meta);
+        }
         if backup {
             let bak = backup_path_for(target);
             let _ = fs::remove_file(&bak);
@@ -1339,6 +1454,182 @@ mod tests {
         fs::remove_file(&temp).unwrap();
     }
 
+    /// What a file has besides its text (creation time, attributes, streams) stays, nothing is
+    /// left beside it, and a file that is read-only or open elsewhere is not touched.
+    #[cfg(windows)]
+    #[test]
+    fn windows_replace_keeps_the_rest_of_the_file() {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let stream = dir.path().join("a.txt:note");
+        let files = || fs::read_dir(dir.path()).unwrap().count();
+        fs::write(&path, b"old").unwrap();
+        let streams = fs::write(&stream, b"kept").is_ok();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let before = fs::metadata(&path).unwrap();
+        let put = |text: &[u8], backup| {
+            let temp = temp_path_for(&path);
+            fs::write(&temp, text).unwrap();
+            finalize(&temp, &path, backup)
+        };
+        put(b"new", false).unwrap();
+        assert_eq!((fs::read(&path).unwrap(), files()), (b"new".to_vec(), 1));
+        let now = fs::metadata(&path).unwrap();
+        assert_eq!(now.creation_time(), before.creation_time());
+        assert_eq!(now.file_attributes(), before.file_attributes());
+        if streams {
+            assert_eq!(fs::read(&stream).unwrap(), b"kept");
+        }
+        // With a backup, twice: the second one replaces the first.
+        put(b"new 2", true).unwrap();
+        put(b"new 3", true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new 3");
+        assert_eq!(fs::read(backup_path_for(&path)).unwrap(), b"new 2");
+        assert_eq!(files(), 2);
+        // Open in a program that shares it only for reading.
+        let held = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let e = put(b"lost", false).unwrap_err();
+        assert!(e.contains("in use"), "{e}");
+        drop(held);
+        let mut perm = fs::metadata(&path).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&path, perm.clone()).unwrap();
+        assert!(put(b"lost", false).unwrap_err().contains("Access denied"));
+        assert_eq!((fs::read(&path).unwrap(), files()), (b"new 3".to_vec(), 2));
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(&path, perm).unwrap();
+    }
+
+    /// A save through a symbolic link (also a chain, a relative one, one to a missing file)
+    /// writes the linked file, and the link stays.
+    #[test]
+    fn save_through_a_symlink_keeps_the_link() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n);
+        fs::create_dir(at("real")).unwrap();
+        fs::write(at("real/a.txt"), b"old text\n").unwrap();
+        let rel = Path::new("real").join("a.txt");
+        if symlink(rel, at("link")).is_err() {
+            return; // Windows without the right to make links
+        }
+        symlink(at("link"), at("link2")).unwrap();
+        symlink(Path::new("real").join("new.txt"), at("dangling")).unwrap();
+        let mut t = open(&at("real/a.txt"), Codec::utf8());
+        t.replace(0..3, b"new");
+        // Windows does not replace a file that is mapped.
+        let copy = at("copy");
+        let (c, p) = (CancelToken::new(), Progress::default());
+        let (temp, _) = write_temp(&t, &copy, Transform::Identity, &c, &p).unwrap();
+        finalize(&temp, &copy, false).unwrap();
+        drop(t);
+        let t = open(&copy, Codec::utf8());
+        for (link, file, backup) in [
+            ("link", "real/a.txt", false),
+            ("link2", "real/a.txt", true),
+            ("dangling", "real/new.txt", false),
+        ] {
+            if at(file).exists() {
+                fs::write(at(file), b"old text\n").unwrap();
+            }
+            let (temp, _) = write_temp(&t, &at(link), Transform::Identity, &c, &p).unwrap();
+            assert!(temp.starts_with(at("real")), "{temp:?}");
+            finalize(&temp, &at(link), backup).unwrap();
+            assert!(fs::symlink_metadata(at(link)).unwrap().is_symlink());
+            assert_eq!(fs::read(at(file)).unwrap(), b"new text\n");
+        }
+        assert_eq!(fs::read(at("real/a.txt.bak")).unwrap(), b"old text\n");
+        // The two files and the backup, nothing else.
+        assert_eq!(fs::read_dir(at("real")).unwrap().count(), 3);
+    }
+
+    /// A folder or a device is not replaced by a file.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_regular_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        for target in [sub.as_path(), Path::new("/dev/null")] {
+            // In the test's folder, should the check fail.
+            let temp = dir.path().join("temp");
+            assert!(create_temp(&temp, target).is_err());
+            assert!(!temp.exists());
+        }
+    }
+
+    /// Saved by root, a file stays its user's. (Runs only as root, as in CI's Linux container.)
+    #[cfg(unix)]
+    #[test]
+    fn root_keeps_the_owner_of_a_file() {
+        use std::os::unix::fs::{chown, MetadataExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(&path, b"text").unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o4640)).unwrap();
+        if chown(&path, Some(1234), Some(2345)).is_err() {
+            return;
+        }
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o4640)).unwrap();
+        let t = open(&path, Codec::utf8());
+        let (c, p) = (CancelToken::new(), Progress::default());
+        let (temp, _) = write_temp(&t, &path, Transform::Identity, &c, &p).unwrap();
+        finalize(&temp, &path, false).unwrap();
+        let m = fs::metadata(&path).unwrap();
+        assert_eq!((m.uid(), m.gid(), m.mode() & 0o7777), (1234, 2345, 0o4640));
+    }
+
+    /// A file without write permission is not replaced, by a save or by Save As over it, and
+    /// nothing is left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn read_only_file_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ro.txt");
+        fs::write(&path, b"keep me\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        if File::options().write(true).open(&path).is_ok() {
+            return; // root may write to any file
+        }
+        let mut t = open(&path, Codec::utf8());
+        t.replace(0..4, b"LOSE");
+        let r = write_temp(
+            &t,
+            &path,
+            Transform::Identity,
+            &CancelToken::new(),
+            &Progress::default(),
+        );
+        match r {
+            Err(SaveError::Io(e)) => assert!(e.contains("Access denied"), "{e}"),
+            _ => panic!("the save was not refused"),
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"keep me\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        // With write permission back, the same save works.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let (temp, _) = write_temp(
+            &t,
+            &path,
+            Transform::Identity,
+            &CancelToken::new(),
+            &Progress::default(),
+        )
+        .unwrap();
+        finalize(&temp, &path, false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"LOSE me\n");
+    }
+
     #[test]
     fn save_as_new_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -1361,19 +1652,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn read_only_targets_survive_temp_creation_and_finalization() {
+    fn a_target_made_read_only_during_a_save_is_not_replaced() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("original");
         let temp = temp_path_for(&target);
         fs::write(&target, b"old").unwrap();
+        let mut f = create_temp(&temp, &target).unwrap();
+        f.write_all(b"new").unwrap();
+        drop(f);
         fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
-        assert_eq!(
-            create_temp(&temp, &target).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        assert!(!temp.exists());
-        fs::write(&temp, b"new").unwrap();
         assert!(finalize(&temp, &target, true).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"old");
         assert!(!temp.exists());

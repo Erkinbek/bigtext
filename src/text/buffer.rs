@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::addbuf::AddBuf;
+use super::rebase::{History, Rebased};
 use super::tree::{PieceTree, Pos};
 use crate::encoding::Codec;
 use crate::file::{Bytes, Source};
@@ -38,10 +39,10 @@ pub struct Piece {
 
 /// One reversible edit.
 #[derive(Clone, Debug)]
-pub struct Swap(SwapKind);
+pub struct Swap(pub(super) SwapKind);
 
 #[derive(Clone, Debug)]
-enum SwapKind {
+pub(super) enum SwapKind {
     /// Pieces `at..at + removed.len()` were replaced by `inserted`.
     Splice {
         at: usize,
@@ -51,6 +52,14 @@ enum SwapKind {
     /// The whole piece list was replaced (a batch): both lists are kept as they are, sharing
     /// their leaves, so applying either way is O(1).
     Whole { before: PieceTree, after: PieceTree },
+    /// The text of `removed` at byte `at` was replaced by that of `inserted`: an edit carried
+    /// over a save ([`super::rebase`]), after which the piece list is another one. The first
+    /// [`TextBuf::step`] over it makes it a `Splice`.
+    Range {
+        at: u64,
+        removed: Vec<Piece>,
+        inserted: Vec<Piece>,
+    },
 }
 
 /// A batch of replacements prepared by [`TextBuf::build_batch`] (on a worker): the finished
@@ -97,6 +106,8 @@ pub struct TextBuf {
     pub codec: Codec,
     pieces: PieceTree,
     add: AddBuf,
+    /// The add buffer starts with this many bytes of an undo history carried over a save.
+    kept: u64,
     /// Reads may block (worker snapshots) or must not (UI thread).
     pub blocking: bool,
 }
@@ -110,6 +121,7 @@ impl TextBuf {
             codec,
             pieces: PieceTree::default(),
             add: AddBuf::default(),
+            kept: 0,
             blocking: false,
         };
         if len > 0 {
@@ -142,6 +154,7 @@ impl TextBuf {
             codec,
             pieces: PieceTree::default(),
             add: AddBuf::from_vec(add),
+            kept: 0,
             blocking: false,
         };
         let ps: Vec<Piece> = pieces
@@ -152,10 +165,23 @@ impl TextBuf {
         Some(t)
     }
 
-    /// A copy of the bytes edits inserted (what [`Buf::Add`] pieces point into) from offset
-    /// `from` on.
-    pub fn add_bytes_from(&self, from: u64) -> Vec<u8> {
-        self.add.copy_from(from)
+    /// Appends a copy of `start..end` of the bytes edits inserted (what [`Buf::Add`] pieces
+    /// point into) to `out`.
+    pub fn copy_add_bytes(&self, start: u64, end: u64, out: &mut Vec<u8>) {
+        self.add.copy_range(start, end, out);
+    }
+
+    /// How many bytes at the start of the add buffer are deleted text kept for undo after a
+    /// save: in the document only where an undo brought them back.
+    pub fn kept_len(&self) -> u64 {
+        self.kept
+    }
+
+    #[cfg(test)]
+    fn add_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.copy_add_bytes(0, self.add_len(), &mut out);
+        out
     }
 
     /// Rebuilds this buffer on a different (but byte-identical) source, keeping all edits.
@@ -164,6 +190,14 @@ impl TextBuf {
         t.source = source;
         t.index = index;
         t
+    }
+
+    /// Takes over a history rewritten for this buffer's file, which must not be edited yet.
+    pub fn adopt(&mut self, rebased: Rebased) -> History {
+        debug_assert!(self.is_pristine() && self.len() == rebased.len);
+        self.add = rebased.add;
+        self.kept = self.add.len();
+        rebased.history
     }
 
     /// A consistent snapshot for worker threads (blocking reads).
@@ -259,6 +293,23 @@ impl TextBuf {
         Some(n)
     }
 
+    /// Fills `out` from offset `start` of the original file or the add buffer; there the range
+    /// must lie inside one piece.
+    pub(super) fn read_buf(&self, buf: Buf, start: u64, out: &mut [u8]) -> Option<()> {
+        match buf {
+            Buf::Orig => self.source.read_into(start, out).ok(),
+            Buf::Add => {
+                out.copy_from_slice(self.add.slice(start, start + out.len() as u64));
+                Some(())
+            }
+        }
+    }
+
+    /// Document offset where piece `index` starts (the end for one past the last).
+    pub(super) fn offset_of_piece(&self, index: usize) -> u64 {
+        self.pieces.offset_of(index)
+    }
+
     /// Fills `out` with the bytes at `start` (`None` past the end or when data is unavailable).
     pub fn read_into(&self, start: u64, out: &mut [u8]) -> Option<()> {
         let end = start
@@ -337,7 +388,7 @@ impl TextBuf {
         ((len as f64 / idx.avg_line_len()) as u64, false)
     }
 
-    fn make_piece(&self, buf: Buf, start: u64, len: u64) -> Piece {
+    pub(super) fn make_piece(&self, buf: Buf, start: u64, len: u64) -> Piece {
         let (nl, exact) = match buf {
             Buf::Add => (
                 self.codec
@@ -596,34 +647,72 @@ impl TextBuf {
                 Swap::splice(k, vec![p], vec![l, np, r])
             }
         } else {
-            let pa = self.pos_at(start);
-            let pb = self.pos_at(end - 1);
-            let rel_a = start - pa.start;
-            let rel_b = end - pb.start;
-            let mut inserted = Vec::with_capacity(3);
-            if rel_a > 0 {
-                inserted.push(self.sub_piece(&pa.piece, 0, rel_a));
-            }
-            if let Some(np) = new_piece {
-                inserted.push(np);
-            }
-            if rel_b < pb.piece.len {
-                inserted.push(self.sub_piece(&pb.piece, rel_b, pb.piece.len));
-            }
-            let removed = self
-                .pieces
-                .iter_from(&pa)
-                .take(pb.index - pa.index + 1)
-                .map(|(_, p)| p)
-                .collect();
-            Swap::splice(pa.index, removed, inserted)
+            self.replace_swap(start, end, new_piece.as_slice())
         };
         self.apply(&swap, true);
         swap
     }
 
-    /// Applies (`forward`) or reverts a swap.
-    pub fn apply(&mut self, swap: &Swap, forward: bool) {
+    /// The swap that puts `new` in place of `start..end` (not empty).
+    fn replace_swap(&self, start: u64, end: u64, new: &[Piece]) -> Swap {
+        let pa = self.pos_at(start);
+        let pb = self.pos_at(end - 1);
+        let rel_a = start - pa.start;
+        let rel_b = end - pb.start;
+        let mut inserted = Vec::with_capacity(new.len() + 2);
+        if rel_a > 0 {
+            inserted.push(self.sub_piece(&pa.piece, 0, rel_a));
+        }
+        inserted.extend_from_slice(new);
+        if rel_b < pb.piece.len {
+            inserted.push(self.sub_piece(&pb.piece, rel_b, pb.piece.len));
+        }
+        let removed = self
+            .pieces
+            .iter_from(&pa)
+            .take(pb.index - pa.index + 1)
+            .map(|(_, p)| p)
+            .collect();
+        Swap::splice(pa.index, removed, inserted)
+    }
+
+    /// Applies (`forward`) or reverts a swap of the undo history. One carried over a save
+    /// becomes exact here, so stepping back over it restores this very piece list, which the
+    /// swaps next to it count on.
+    pub fn step(&mut self, swap: &mut Swap, forward: bool) {
+        if let SwapKind::Range {
+            at,
+            removed,
+            inserted,
+        } = &mut swap.0
+        {
+            let (old, new) = if forward {
+                (removed, inserted)
+            } else {
+                (inserted, removed)
+            };
+            let len: u64 = old.iter().map(|p| p.len).sum();
+            let mut exact = if len == 0 {
+                self.insert_swap(*at, std::mem::take(new))
+            } else {
+                self.replace_swap(*at, *at + len, new)
+            };
+            if let (
+                false,
+                SwapKind::Splice {
+                    removed, inserted, ..
+                },
+            ) = (forward, &mut exact.0)
+            {
+                std::mem::swap(removed, inserted);
+            }
+            *swap = exact;
+        }
+        self.apply(swap, forward);
+    }
+
+    /// Applies (`forward`) or reverts an exact swap.
+    fn apply(&mut self, swap: &Swap, forward: bool) {
         match &swap.0 {
             SwapKind::Splice {
                 at,
@@ -643,6 +732,7 @@ impl TextBuf {
                 let to = if forward { after } else { before };
                 self.pieces = to.clone();
             }
+            SwapKind::Range { .. } => unreachable!("`step` makes it exact first"),
         }
     }
 
@@ -667,12 +757,19 @@ impl TextBuf {
 
     /// Inserts existing pieces (from [`copy_pieces`]) at `at`.
     pub fn insert_pieces(&mut self, at: u64, new: Vec<Piece>) -> Swap {
+        let swap = self.insert_swap(at, new);
+        self.apply(&swap, true);
+        swap
+    }
+
+    /// The swap that inserts `new` at `at`.
+    fn insert_swap(&self, at: u64, new: Vec<Piece>) -> Swap {
         if new.is_empty() {
             return Swap::default();
         }
         let at = at.min(self.len());
         let n = self.pieces.len();
-        let swap = if n == 0 || at == self.len() {
+        if n == 0 || at == self.len() {
             Swap::splice(n, vec![], new)
         } else {
             let pos = self.pos_at(at);
@@ -687,9 +784,7 @@ impl TextBuf {
                 ins.push(r);
                 Swap::splice(pos.index, vec![pos.piece], ins)
             }
-        };
-        self.apply(&swap, true);
-        swap
+        }
     }
 
     /// Prepares a batch of sorted, non-overlapping replacements, on a worker: the whole new
@@ -897,7 +992,7 @@ mod tests {
             LineIndex::new(src.len()),
             Codec::utf8(),
             &pieces,
-            t.add_bytes_from(0),
+            t.add_bytes(),
         )
         .unwrap();
         assert_eq!(
@@ -1401,7 +1496,7 @@ mod tests {
                     t.index.clone(),
                     Codec::utf8(),
                     &list,
-                    t.add_bytes_from(0),
+                    t.add_bytes(),
                 )
                 .unwrap();
                 back.blocking = true;
@@ -1444,15 +1539,24 @@ mod tests {
         a.push(b"more");
         assert_eq!(a.chunk_count(), 2);
         assert_eq!(snap.len(), 3 << 20);
-        assert_eq!(a.copy_from(t), b"typedmore");
-        assert_eq!(a.copy_from(t + 2), b"pedmore");
-        assert_eq!(a.copy_from(0).len(), (3 << 20) + 9);
+        let copy = |a: &AddBuf, start, end| {
+            let mut out = Vec::new();
+            a.copy_range(start, end, &mut out);
+            out
+        };
+        assert_eq!(copy(&a, t, a.len()), b"typedmore");
+        assert_eq!(copy(&a, t + 2, a.len()), b"pedmore");
+        assert_eq!(
+            copy(&a, t - 1, t + 2),
+            [copy(&a, t - 1, t), b"ty".to_vec()].concat()
+        );
+        assert_eq!(copy(&a, 0, a.len()).len(), (3 << 20) + 9);
         // A small shared last chunk is copied rather than split.
         let snap2 = a.clone();
         a.push(b"!");
         assert_eq!(a.chunk_count(), 2);
-        assert_eq!(snap2.copy_from(t), b"typedmore");
-        assert_eq!(a.copy_from(t), b"typedmore!");
+        assert_eq!(copy(&snap2, t, snap2.len()), b"typedmore");
+        assert_eq!(copy(&a, t, a.len()), b"typedmore!");
     }
 
     #[test]

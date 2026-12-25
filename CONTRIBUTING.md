@@ -96,6 +96,7 @@ src/
   encoding.rs       Encoding, Codec (newline search/count, decode/encode, char boundaries), detection
   index.rs          LineIndex: one u64 per 64 KB, background indexer, estimates
   text/buffer.rs    TextBuf: piece table (original mmap + add buffer), line<->offset mapping, undo swaps
+  text/rebase.rs    undo history carried over a save
   text/tree.rs      the piece list: leaves of up to 512 pieces with prefix sums (edits O(P/512), O(1) clones)
   text/addbuf.rs    the add buffer in append-only chunks, so edits never copy what a snapshot shares
   text/rows.rs      bounded visual segments (64 KB soft breaks), wrap, cell math
@@ -145,8 +146,11 @@ Key decisions (details in [PLAN.md](PLAN.md)):
   writes and fsyncs the temp file from a snapshot, the UI then drops its mapping, and a
   finalize worker waits until no snapshot holds the old file, swaps it in and reopens it. If
   that fails the original (untouched) file is reopened and the edits are re-attached.
-- Undo history is cleared after a save (the old mapping it refers to is released). Undoing
-  back to the last saved state clears the modified marker.
+- Undo history is carried over a save. It refers to the old mapping, which is released, so the
+  save worker rewrites it for the new file and copies the deleted text into memory (up to
+  256 MB, the oldest steps past that are dropped: `text/rebase.rs`). Saving with another
+  encoding or other line breaks, and rewrites on disk, clear it. Undoing or redoing to the last
+  saved state clears the modified marker.
 
 ### Rules for new code
 
@@ -199,6 +203,8 @@ cargo test --lib update -- --ignored # downloads and unpacks the latest release 
 BIGTEXT_FUZZ_ROUNDS=50 cargo test --release --lib robustness
                                      # random and broken input for the file parsers and compressed
                                      # files, 50 times as many
+BIGTEXT_FUZZ_ROUNDS=50 cargo test --release --bin bigtext random_work   # edits, saves, crashes
+cargo test --test kill_save          # bigtext-cli killed in the middle of a save
 target/release/bigtext --self-test --report report.txt [--screenshot shots/x.png]
                                      # GUI checks with synthetic mouse/keyboard/clipboard input; PASS/FAIL per check in the report
 scripts/gen-testfiles.ps1            # or scripts/gen-testfiles.sh; -SkipBig / --skip-big avoids the 10 GB file

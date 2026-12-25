@@ -19,6 +19,7 @@ use bigtext::watch::{self, Hit, Scan};
 use super::filter_panel::fmt_count;
 use super::i18n::{tr, trf};
 use super::{notify, BigTextApp, Msg};
+use crate::menus;
 
 /// Lines kept in a tab's list.
 pub const HITS_KEPT: usize = 500;
@@ -618,7 +619,7 @@ impl BigTextApp {
                     add = Some(ui_state.draft.clone());
                 }
                 if !ui_state.recent.is_empty() {
-                    ui.menu_button(tr("Recent"), |ui| {
+                    menus::button(ui, tr("Recent"), |ui| {
                         for q in &ui_state.recent {
                             if ui.button(shown(q)).clicked() {
                                 add = Some(q.clone());

@@ -11,6 +11,7 @@ use bigtext::text::rows;
 use super::document::{Document, EditKind};
 use super::i18n::{tr, trf};
 use super::BigTextApp;
+use crate::menus;
 use crate::view::md_view::{MdAction, MdMode};
 
 /// Formatting operations applied to the active Markdown document.
@@ -527,7 +528,7 @@ impl BigTextApp {
         let mode = d.md.mode;
         let editable = d.editable() && mode != MdMode::Preview;
         let mut sync_scroll = d.md.sync_scroll;
-        let headings = d.md.parsed.headings.clone();
+        let headings = &d.md.parsed.headings;
 
         let mut new_mode: Option<MdMode> = None;
         let mut edit_op: Option<MdEdit> = None;
@@ -581,7 +582,7 @@ impl BigTextApp {
                     edit_op = Some(MdEdit::InlineCode);
                 }
 
-                ui.menu_button("H ▾", |ui| {
+                menus::button(ui, "H ▾", |ui| {
                     for lv in 1u8..=6 {
                         let label = format!("{}  H{lv}", "#".repeat(lv as usize));
                         if ui.button(label).clicked() {
@@ -619,7 +620,7 @@ impl BigTextApp {
                 if fmt_btn(ui, RichText::new(tr("Image")), tr("Insert image")) {
                     edit_op = Some(MdEdit::Image);
                 }
-                ui.menu_button(format!("{} ▾", tr("Table")), |ui| {
+                menus::button(ui, format!("{} ▾", tr("Table")), |ui| {
                     if ui.button(tr("Insert table")).clicked() {
                         edit_op = Some(MdEdit::Table);
                         ui.close();
@@ -645,24 +646,20 @@ impl BigTextApp {
                 format!("{} ({}) ▾", tr("Outline"), headings.len())
             };
             ui.add_enabled_ui(!headings.is_empty(), |ui| {
-                ui.menu_button(outline_label, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(360.0)
-                        .show(ui, |ui| {
-                            for h in &headings {
-                                let indent = "  ".repeat(h.level.saturating_sub(1) as usize);
-                                let text = format!("{indent}{}", h.text);
-                                let rt = if h.level <= 2 {
-                                    RichText::new(text).strong()
-                                } else {
-                                    RichText::new(text)
-                                };
-                                if ui.button(rt).clicked() {
-                                    jump_heading = Some(h.offset);
-                                    ui.close();
-                                }
-                            }
-                        });
+                menus::button(ui, outline_label, |ui| {
+                    for h in headings {
+                        let indent = "  ".repeat(h.level.saturating_sub(1) as usize);
+                        let text = format!("{indent}{}", h.text);
+                        let rt = if h.level <= 2 {
+                            RichText::new(text).strong()
+                        } else {
+                            RichText::new(text)
+                        };
+                        if ui.button(rt).clicked() {
+                            jump_heading = Some(h.offset);
+                            ui.close();
+                        }
+                    }
                 })
                 .response
                 .on_hover_text(tr("Table of contents"));
@@ -790,6 +787,63 @@ mod tests {
     fn text(d: &Document) -> String {
         let b = d.buf.read(0..d.buf.len()).unwrap();
         d.buf.codec.decode_lossy(&b)
+    }
+
+    #[test]
+    fn outline_scrolls_to_the_last_heading_in_a_short_window() {
+        let content = (0..40)
+            .map(|i| format!("# Section {i}\n"))
+            .collect::<String>();
+        let (_dir, mut doc) = md_doc(&content);
+        doc.md.parsed = Arc::new(markdown::parse(&content));
+        let mut app = crate::app::test_app();
+        app.docs = vec![doc];
+        let mut panel =
+            menus::tests::TestPanel::new(egui::vec2(1500.0, 200.0), |ui| app.md_bar(ui));
+        let open = panel.open(&format!("{} (40) ▾", tr("Outline")));
+        let first = panel.label(&open, "Section 0").unwrap();
+        assert!(panel.label(&open, "Section 39").is_none());
+        let bottom = panel.scroll_down(first.center());
+        assert!(panel.label(&bottom, "Section 0").is_none());
+        let last = panel.label(&bottom, "Section 39").unwrap();
+        panel.click(last.center());
+        assert!(!panel.is_open());
+        assert_eq!(
+            app.docs[0].view.caret,
+            content.find("# Section 39").unwrap() as u64
+        );
+    }
+
+    #[test]
+    fn heading_and_table_menus_scroll_and_apply_the_selected_edit() {
+        for (button, first, last) in [
+            ("H ▾".to_owned(), "#  H1", "######  H6"),
+            (
+                format!("{} ▾", tr("Table")),
+                tr("Insert table"),
+                tr("Format table"),
+            ),
+        ] {
+            let (_dir, mut doc) = md_doc("| A | Column |\n|---|---:|\n| 1234 | 5 |\n");
+            doc.md.mode = MdMode::Off;
+            let mut app = crate::app::test_app();
+            app.docs = vec![doc];
+            let mut panel =
+                menus::tests::TestPanel::new(egui::vec2(1500.0, 68.0), |ui| app.md_bar(ui));
+            let open = panel.open(&button);
+            let start = panel.label(&open, first).unwrap();
+            assert!(panel.label(&open, last).is_none());
+            let bottom = panel.scroll_down(start.center());
+            let end = panel.label(&bottom, last).unwrap();
+            panel.click(end.center());
+            assert!(!panel.is_open());
+            let expected = if button == "H ▾" {
+                "###### "
+            } else {
+                "| A    | Column |"
+            };
+            assert!(text(&app.docs[0]).starts_with(expected));
+        }
     }
 
     #[test]

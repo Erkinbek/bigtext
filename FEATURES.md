@@ -112,8 +112,9 @@ keyboard shortcuts.
   streamed to a temp file and swapped in atomically (optional `.bak`), with bounded memory and
   progress/cancel. Preview of the first 200 replacements.
 - **Editing**: piece table over the mmap + add buffer; insert/delete, cut/copy/paste (copies
-  above 100 MB ask first and run on a worker), undo/redo, multi-line selection, duplicate line
-  (zero-copy), delete line, auto-indent, large-file-safe Select All.
+  above 100 MB ask first and run on a worker), undo/redo, also past a save (up to 256 MB of
+  deleted text), multi-line selection, duplicate line (zero-copy), delete line, auto-indent,
+  large-file-safe Select All.
 - **Copy as Markdown / HTML** (Edit → Copy as): the selection as a fenced code block with its
   language and a `file:line` caption, or as HTML in the theme's syntax colours (with the plain
   text beside it) for mail, wikis and documents.
@@ -158,6 +159,9 @@ keyboard shortcuts.
   syntax and log levels, highlights, merged logs, scrollbar marks, search hits, the histogram and
   the status bar. **View → Appearance → Interface scale** (100–200 %) enlarges menus and dialogs, leaving the
   text at its own size.
+- **Scrollable menus**: long menus, including right-click menus, scroll to fit the window.
+  Each submenu scrolls independently and keeps the focused item in view as you press Tab.
+  This also works in the Markdown toolbar’s heading, table and outline menus.
 - **Full screen and zen mode**: F11 for full screen; View → Zen mode (Ctrl+Shift+F11) hides the
   menu, tab, level and status bars (the menu comes back at the top edge, Esc leaves); View → Line
   numbers turns the gutter off in the text and table views; View → Column ruler shows a scale of

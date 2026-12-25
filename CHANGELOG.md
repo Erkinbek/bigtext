@@ -19,6 +19,45 @@ All notable changes to BigText. Each release on
 - Stream grep output and report write failures. Fix CLI argument handling, missing join keys,
   byte ranges past the end of a file and case-insensitive duplicate removal in sorted output.
 
+## 0.27.2 — 2026-12-24
+
+### Fixed
+
+- **Windows: a save cut off at its very last step no longer leaves the file missing.** When BigText
+  was killed in the moment the new file took the old one's place, there was no file under that name,
+  only two temporary ones beside it with the old and the new text. (Disks without hard links, such
+  as FAT, still have that moment.)
+- **Saving through a symbolic link keeps the link.** Save As, exports and `bigtext-cli` (`-o`,
+  `--in-place`) put a new file in the link's place and left the linked file with the old text.
+  (Ctrl+S in a file opened through a link was right already.)
+- **Linux and macOS: a saved file keeps its owner and group.** A user's or a service's file saved
+  by root became root's, so the service could lose access to it; a file shared by a group lost the
+  group.
+- Linux and macOS: a full disk, a used-up quota and a read-only disk are named when a save fails,
+  and a disk or network error is no longer reported as "Access denied". `-o /dev/null` and other
+  devices are refused; as root, the device was replaced with a file.
+- An untitled tab whose text was all deleted closes without asking to save it, and does not
+  count as unsaved when BigText exits. An emptied file still asks (#50, by @Bountyacaunt).
+- In a small window the notice after a save or an export no longer covers the line, selection and
+  other fields on the left of the status bar; its buttons move into an **Open…** menu.
+
+## 0.27.1 — 2026-12-24
+
+### Fixed
+
+- **Undo works after a save** (#48, #49, by @Bountyacaunt): Ctrl+Z after Ctrl+S (or Save As) goes on to the edits from before
+  it, so text that was cut and saved away comes back; nothing is written until the next save.
+  Up to 256 MB of deleted text is kept for this; the status bar says when older steps were
+  dropped. Saving with another encoding or other line breaks still clears the undo history.
+- **Linux and macOS: a read-only file is no longer replaced by a save.** With READ-ONLY switched
+  off in BigText, Ctrl+S silently wrote over a file that has no write permission; now it says
+  that access is denied and keeps the edits, as on Windows. The same goes for Save As, exports
+  and `bigtext-cli` (`-o`, `--in-place`) onto such a file. Reported by @workpro and
+  @Bountyacaunt.
+- Long submenus and right-click menus scroll independently in small windows. Clicking a
+  scrollbar keeps the menu open, and Tab brings the focused command into view. The Markdown
+  toolbar menus, including the heading outline, also fit the window (#47, by @workpro).
+
 ## 0.27.0 — 2026-12-23
 
 ### Added

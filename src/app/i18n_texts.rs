@@ -278,6 +278,7 @@ pub static TEXTS: &[[&str; 3]] = &[
     ["Deleted {cols} from all {n} lines; wrote {size} in {secs}s.", "Удалено: {cols} во всех {n} строках; записано {size} за {secs} с.", "{n} ta satrning hammasidan {cols} o'chirildi; {size} {secs} s da yozildi."],
     ["Saved {size} in {secs}s.", "Сохранено {size} за {secs} с.", "{size} {secs} s da saqlandi."],
     ["Saved {size}.", "Сохранено {size}.", "{size} saqlandi."],
+    ["The oldest undo steps were dropped: they need too much memory.", "Самые старые шаги отмены отброшены: им нужно слишком много памяти.", "Eng eski bekor qilish qadamlari tashlab yuborildi: ularga juda ko'p xotira kerak."],
     ["Rewrote all {n} lines; wrote {size} in {secs}s.", "Перезаписаны все {n} строк; записано {size} за {secs} с.", "Barcha {n} satr qayta yozildi; {size} {secs} s da yozildi."],
     ["Saved as {enc} ({size}). {n} characters do not exist in {enc} and were written as “?”.", "Сохранено в {enc} ({size}). Символов, которых нет в {enc}, записанных как «?»: {n}.", "{enc} da saqlandi ({size}). {enc} da yo'q {n} ta belgi «?» bo'lib yozildi."],
     ["Saved as {enc} ({size}). The file had {n} unreadable characters; they were written as “�”.", "Сохранено в {enc} ({size}). Нечитаемых символов в файле: {n}; они записаны как «�».", "{enc} da saqlandi ({size}). Faylda o'qib bo'lmaydigan {n} ta belgi bor edi, ular «�» bo'lib yozildi."],

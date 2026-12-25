@@ -146,6 +146,13 @@ speed. Until 1.0 the list above can still change, as it did in 0.15.
 
 Network and removable drives (and, on Linux, spinning disks) always use one thread.
 
+## Long menus
+
+When a menu is too tall for the window, move the pointer over it and scroll with the wheel
+or trackpad, or use the scrollbar. In a submenu, scrolling leaves the parent menu in place.
+Press Tab to move the focus through the commands and Enter to choose one. In a long Markdown
+outline, scroll to a heading and click it to jump to that section.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
@@ -183,7 +190,7 @@ Network and removable drives (and, on Linux, spinning disks) always use one thre
 | Ctrl+Alt+T | Go to this time in all tabs |
 | Ctrl+Shift+R | Run a command on the selection |
 | Ctrl+Shift+{ / Ctrl+Shift+} | Fold / unfold the object, array or element at the caret |
-| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo |
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo, also past a save |
 | Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste |
 | Ctrl+A | Select all |
 | Ctrl+D | Select the word, then add its next occurrence as another cursor |

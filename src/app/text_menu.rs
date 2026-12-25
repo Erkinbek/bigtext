@@ -10,6 +10,7 @@ use super::commands::{key_text, Cmd};
 use super::document::Document;
 use super::i18n::tr;
 use super::BigTextApp;
+use crate::menus;
 use crate::view::context_menu;
 use crate::view::highlight::Lang;
 use crate::view::table_view::MenuCell;
@@ -92,7 +93,7 @@ impl Items<'_> {
     ) {
         let r = ui
             .add_enabled_ui(enabled, |ui| {
-                ui.menu_button(tr(label), |ui| {
+                menus::button(ui, tr(label), |ui| {
                     for c in cmds {
                         self.cmd(ui, c, true);
                     }

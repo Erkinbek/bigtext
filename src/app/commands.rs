@@ -12,6 +12,7 @@ use bigtext::textops::Op;
 
 use super::i18n::{tr, trf};
 use super::{toggle_split, BigTextApp, GotoDialog, GotoMode};
+use crate::menus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cmd {
@@ -986,20 +987,6 @@ fn matches(query: &str, text: &str) -> bool {
         .all(|w| t.contains(w))
 }
 
-/// A menu of the menu bar whose entries scroll when they do not fit under the bar. Without the
-/// limit egui keeps a menu taller than the space below inside the window by moving it up, over
-/// the menu bar and the button that opened it.
-fn top_menu(ui: &mut egui::Ui, title: &str, max_height: f32, add: impl FnOnce(&mut egui::Ui)) {
-    ui.menu_button(title, |ui| {
-        // The menu's area offers only the size it had last frame (or a default one), so the
-        // scroll area is told how tall it may be; it still shrinks to a shorter menu.
-        egui::ScrollArea::vertical()
-            .max_height(max_height)
-            .min_scrolled_height(max_height)
-            .show(ui, add);
-    });
-}
-
 impl BigTextApp {
     pub(crate) fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         fn doc(app: &mut BigTextApp) -> Option<&mut super::document::Document> {
@@ -1412,7 +1399,7 @@ impl BigTextApp {
     /// View → Wrap at and Ruler at column.
     fn wrap_menu(&mut self, ui: &mut egui::Ui) {
         let before = (self.settings.wrap_column, self.settings.ruler);
-        ui.menu_button(tr("Wrap at"), |ui| {
+        menus::button(ui, tr("Wrap at"), |ui| {
             let s = &mut self.settings;
             if ui
                 .radio(s.wrap_column.is_none(), tr("Window width"))
@@ -1632,18 +1619,18 @@ impl BigTextApp {
                 - ui.spacing().menu_margin.sum().y
                 - 2.0 * ui.visuals().window_stroke.width
                 - 2.0;
-            top_menu(ui, tr("File"), max_height, |ui| {
+            menus::top_menu(ui, tr("File"), max_height, |ui| {
                 for c in [Cmd::New, Cmd::Open] {
                     run = run.or(self.item(ui, c));
                 }
-                ui.menu_button(tr("Open in another way"), |ui| {
+                menus::button(ui, tr("Open in another way"), |ui| {
                     for c in [Cmd::OpenHex, Cmd::OpenFolder, Cmd::OpenRemote, Cmd::OpenLogSource] {
                         run = run.or(self.item(ui, c));
                     }
                 });
                 let recent = self.recent.clone();
                 ui.add_enabled_ui(!recent.is_empty(), |ui| {
-                    ui.menu_button(tr("Open recent"), |ui| {
+                    menus::button(ui, tr("Open recent"), |ui| {
                         for p in recent {
                             if ui.button(file::display_path(&p)).clicked() {
                                 self.open_path(p);
@@ -1656,7 +1643,7 @@ impl BigTextApp {
                         }
                     });
                 });
-                ui.menu_button(tr("Sessions"), |ui| self.sessions_menu(ui));
+                menus::button(ui, tr("Sessions"), |ui| self.sessions_menu(ui));
                 for c in [Cmd::Case, Cmd::CloseFolder] {
                     run = run.or(self.item(ui, c));
                 }
@@ -1664,7 +1651,7 @@ impl BigTextApp {
                 for c in [Cmd::Save, Cmd::SaveAs] {
                     run = run.or(self.item(ui, c));
                 }
-                ui.menu_button(tr("Save with encoding"), |ui| {
+                menus::button(ui, tr("Save with encoding"), |ui| {
                     let choices = [
                         (Encoding::Utf8, false, "UTF-8"),
                         (Encoding::Utf8, true, "UTF-8 with BOM"),
@@ -1684,7 +1671,7 @@ impl BigTextApp {
                         }
                     }
                 });
-                ui.menu_button(tr("Reopen with encoding"), |ui| {
+                menus::button(ui, tr("Reopen with encoding"), |ui| {
                     let forced = self.docs.get(self.active).and_then(|d| d.forced_enc);
                     let auto = ui.add_enabled(forced.is_some(), egui::Button::new(tr("Auto-detect (forget)")));
                     if auto.on_hover_text(tr("Detect the encoding again and stop remembering the one chosen for this file")).clicked() {
@@ -1697,13 +1684,13 @@ impl BigTextApp {
                         }
                     }
                 });
-                ui.menu_button(tr("Save options"), |ui| {
+                menus::button(ui, tr("Save options"), |ui| {
                     ui.checkbox(&mut self.settings.backup_on_save, tr("Keep backup (.bak) on save"));
                     if ui.checkbox(&mut self.recovery.enabled, tr("Keep a recovery journal of unsaved edits")).on_hover_text(tr("After a crash or a power cut, the next start offers to put the edits back")).changed() {
                         self.persist_state();
                     }
                     if let Some(d) = self.docs.get_mut(self.active) {
-                        ui.menu_button(tr("Line endings on save"), |ui| {
+                        menus::button(ui, tr("Line endings on save"), |ui| {
                             ui.radio_value(&mut d.eol_on_save, None, tr("Keep as is"));
                             ui.radio_value(&mut d.eol_on_save, Some(LineEnding::Lf), tr("Convert to LF"));
                             ui.radio_value(&mut d.eol_on_save, Some(LineEnding::CrLf), tr("Convert to CRLF"));
@@ -1717,13 +1704,13 @@ impl BigTextApp {
                     }
                 });
                 ui.separator();
-                ui.menu_button(tr("Export"), |ui| {
+                menus::button(ui, tr("Export"), |ui| {
                     for c in [Cmd::ExportLines, Cmd::ExportMarkdownHtml, Cmd::SaveSelection, Cmd::ShareSafely, Cmd::SplitFile] {
                         run = run.or(self.item(ui, c));
                     }
                     let table = self.docs.get(self.active).is_some_and(|d| d.table && d.is_ready() && d.table_state.dialect.is_some());
                     ui.add_enabled_ui(table, |ui| {
-                        ui.menu_button(tr("Export table as"), |ui| {
+                        menus::button(ui, tr("Export table as"), |ui| {
                             for format in bigtext::table_export::Format::ALL {
                                 if ui.button(format!("{}…", tr(format.name()))).clicked() {
                                     ui.close();
@@ -1733,7 +1720,7 @@ impl BigTextApp {
                         });
                     });
                 });
-                ui.menu_button(tr("Comparison"), |ui| {
+                menus::button(ui, tr("Comparison"), |ui| {
                     for c in [Cmd::Compare, Cmd::CompareTexts, Cmd::CompareBytes, Cmd::CompareJson] {
                         run = run.or(self.item(ui, c));
                     }
@@ -1747,7 +1734,7 @@ impl BigTextApp {
                         .collect();
                     let can = self.docs.get(self.active).is_some_and(|d| d.is_ready());
                     ui.add_enabled_ui(can && !others.is_empty(), |ui| {
-                        ui.menu_button(tr("Compare with tab"), |ui| {
+                        menus::button(ui, tr("Compare with tab"), |ui| {
                             for (title, path) in others {
                                 if ui.button(title).clicked() {
                                     self.start_diff(path);
@@ -1760,7 +1747,7 @@ impl BigTextApp {
                         run = run.or(self.item(ui, c));
                     }
                 });
-                ui.menu_button(tr("Convert data"), |ui| {
+                menus::button(ui, tr("Convert data"), |ui| {
                     for c in [Cmd::MergeLogs, Cmd::JoinTables, Cmd::ArrayToLines, Cmd::LinesToArray, Cmd::LogfmtTable, Cmd::LogFormats, Cmd::SqlDump] {
                         run = run.or(self.item(ui, c));
                     }
@@ -1769,7 +1756,7 @@ impl BigTextApp {
                 for c in [Cmd::Properties, Cmd::ColumnarInfo] {
                     run = run.or(self.item(ui, c));
                 }
-                ui.menu_button(tr("File in the system"), |ui| {
+                menus::button(ui, tr("File in the system"), |ui| {
                     for c in [Cmd::RevealFile, Cmd::OpenTerminal, Cmd::OpenWithDefault] {
                         run = run.or(self.item(ui, c));
                     }
@@ -1779,7 +1766,7 @@ impl BigTextApp {
                     run = run.or(self.item(ui, c));
                 }
             });
-            top_menu(ui, tr("Edit"), max_height, |ui| {
+            menus::top_menu(ui, tr("Edit"), max_height, |ui| {
                 for c in [Cmd::Undo, Cmd::Redo] {
                     run = run.or(self.item(ui, c));
                 }
@@ -1791,12 +1778,12 @@ impl BigTextApp {
                 for c in [Cmd::SelectAll, Cmd::DuplicateLine, Cmd::DeleteLine, Cmd::ToggleComment, Cmd::CopyFileLine] {
                     run = run.or(self.item(ui, c));
                 }
-                ui.menu_button(tr("Multiple cursors"), |ui| {
+                menus::button(ui, tr("Multiple cursors"), |ui| {
                     for c in Cmd::CURSORS {
                         run = run.or(self.item(ui, c));
                     }
                 });
-                ui.menu_button(tr("Copy as"), |ui| {
+                menus::button(ui, tr("Copy as"), |ui| {
                     for c in [Cmd::CopyMarkdown, Cmd::CopyHtml] {
                         run = run.or(self.item(ui, c));
                     }
@@ -1813,7 +1800,7 @@ impl BigTextApp {
                 ui.separator();
                 run = run.or(self.item(ui, Cmd::ReadOnly));
             });
-            top_menu(ui, tr("Search"), max_height, |ui| {
+            menus::top_menu(ui, tr("Search"), max_height, |ui| {
                 for c in [Cmd::Find, Cmd::Replace, Cmd::FindNext, Cmd::FindPrev, Cmd::FindAll, Cmd::Filter, Cmd::FilterWithin, Cmd::NextResult, Cmd::PrevResult, Cmd::FindInFiles, Cmd::NextLevel, Cmd::PrevLevel, Cmd::FollowId, Cmd::IdPatterns] {
                     run = run.or(self.item(ui, c));
                 }
@@ -1822,7 +1809,7 @@ impl BigTextApp {
                     run = run.or(self.item(ui, c));
                 }
             });
-            top_menu(ui, tr("View"), max_height, |ui| {
+            menus::top_menu(ui, tr("View"), max_height, |ui| {
                 // Grouped as in EmEditor's View menu: wrapping, what the text shows, other ways to
                 // see the file, then the window's bars and the looks.
                 run = run.or(self.item(ui, Cmd::WordWrap));
@@ -1831,7 +1818,7 @@ impl BigTextApp {
                 for c in [Cmd::LineNumbers, Cmd::ColumnRuler] {
                     run = run.or(self.item(ui, c));
                 }
-                ui.menu_button(tr("Marks"), |ui| {
+                menus::button(ui, tr("Marks"), |ui| {
                     for c in [Cmd::ShowWhitespace, Cmd::ShowBreaks, Cmd::ReadingOrder] {
                         run = run.or(self.item(ui, c));
                     }
@@ -1840,7 +1827,7 @@ impl BigTextApp {
                 let mut lang_changed = false;
                 if let Some(d) = self.docs.get_mut(self.active) {
                     let auto = d.auto_lang();
-                    ui.menu_button(tr("Highlight as"), |ui| {
+                    menus::button(ui, tr("Highlight as"), |ui| {
                         if ui.radio(d.lang.is_none(), trf("Auto ({lang})", &[("lang", auto.name())])).clicked() {
                             d.lang = None;
                             lang_changed = true;
@@ -1861,31 +1848,31 @@ impl BigTextApp {
                     self.persist_state();
                 }
                 run = run.or(self.item(ui, Cmd::Highlights));
-                ui.menu_button(tr("Folding"), |ui| {
+                menus::button(ui, tr("Folding"), |ui| {
                     for c in Cmd::FOLDING {
                         run = run.or(self.item(ui, c));
                     }
                 });
                 ui.separator();
-                ui.menu_button(tr("View mode"), |ui| {
+                menus::button(ui, tr("View mode"), |ui| {
                     for c in [Cmd::HexView, Cmd::TableView, Cmd::MarkdownPreview, Cmd::MarkdownSplit, Cmd::CheckRows, Cmd::JsonStructure, Cmd::JsonFields, Cmd::LogFields, Cmd::JsonlTable] {
                         run = run.or(self.item(ui, c));
                     }
                 });
-                ui.menu_button(tr("Window"), |ui| {
+                menus::button(ui, tr("Window"), |ui| {
                     for c in [Cmd::SplitView, Cmd::CompareSideBySide] {
                         run = run.or(self.item(ui, c));
                     }
                     self.link_menu(ui);
                 });
-                ui.menu_button(tr("Follow file"), |ui| {
+                menus::button(ui, tr("Follow file"), |ui| {
                     for c in [Cmd::Follow, Cmd::Alerts] {
                         run = run.or(self.item(ui, c));
                     }
                 });
                 ui.separator();
                 run = run.or(self.item(ui, Cmd::Sidebar));
-                ui.menu_button(tr("Toolbars"), |ui| {
+                menus::button(ui, tr("Toolbars"), |ui| {
                     for c in [Cmd::Toolbar, Cmd::FindBar, Cmd::CsvBar, Cmd::MarkdownBar, Cmd::LevelBar, Cmd::JsonCrumb] {
                         run = run.or(self.item(ui, c));
                     }
@@ -1894,13 +1881,13 @@ impl BigTextApp {
                     run = run.or(self.item(ui, c));
                 }
                 ui.separator();
-                ui.menu_button(tr("Text size"), |ui| {
+                menus::button(ui, tr("Text size"), |ui| {
                     for c in [Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset] {
                         run = run.or(self.item(ui, c));
                     }
                 });
-                ui.menu_button(tr("Appearance"), |ui| {
-                    ui.menu_button(tr("Theme"), |ui| {
+                menus::button(ui, tr("Appearance"), |ui| {
+                    menus::button(ui, tr("Theme"), |ui| {
                         if ui.radio(self.settings.theme_system, tr(Cmd::SystemTheme.label())).clicked() {
                             run = Some(Cmd::SystemTheme);
                         }
@@ -1913,7 +1900,7 @@ impl BigTextApp {
                         run = run.or(self.item(ui, Cmd::DarkTheme));
                         run = run.or(self.item(ui, Cmd::ColourBlind));
                         ui.separator();
-                        ui.menu_button(tr("Code colours"), |ui| {
+                        menus::button(ui, tr("Code colours"), |ui| {
                             for t in super::theme::CodeTheme::ALL {
                                 if ui.radio(self.settings.code_theme == t, tr(t.label())).clicked() {
                                     run = Some(Cmd::CodeTheme(t));
@@ -1921,7 +1908,7 @@ impl BigTextApp {
                             }
                         });
                     });
-                    ui.menu_button(tr("Interface scale"), |ui| {
+                    menus::button(ui, tr("Interface scale"), |ui| {
                         for s in super::theme::SCALES {
                             if ui.radio(self.settings.scale == s, format!("{s} %")).on_hover_text(tr("Menus and dialogs; the text has its own size (Ctrl+wheel)")).clicked() {
                                 run = Some(Cmd::Scale(s));
@@ -1932,14 +1919,14 @@ impl BigTextApp {
                     run = run.or(self.item(ui, Cmd::Font));
                 });
             });
-            top_menu(ui, tr("AI"), max_height, |ui| {
+            menus::top_menu(ui, tr("AI"), max_height, |ui| {
                 for c in [Cmd::AskAi, Cmd::AiExplain, Cmd::AiReport] {
                     run = run.or(self.item(ui, c));
                 }
                 ui.separator();
                 run = run.or(self.item(ui, Cmd::AiSettings));
             });
-            top_menu(ui, tr("Help"), max_height, |ui| {
+            menus::top_menu(ui, tr("Help"), max_height, |ui| {
                 for c in [Cmd::Palette, Cmd::Shortcuts, Cmd::PerfOverlay] {
                     run = run.or(self.item(ui, c));
                 }
@@ -2168,6 +2155,39 @@ impl BigTextApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_menu_and_recent_files_scroll_independently() {
+        use crate::menus::tests::TestPanel;
+        use egui::{pos2, vec2, Event};
+
+        let mut app = crate::app::test_app();
+        app.recent = (0..15).map(|i| format!("recent-{i}.log").into()).collect();
+        let mut panel = TestPanel::new(vec2(900.0, 300.0), |ui| app.menu_bar(ui));
+        let open = panel.open(tr("File"));
+        let new = panel.label(&open, tr("New")).unwrap();
+        assert!(panel.label(&open, tr("Exit")).is_none());
+        let recent = panel.label(&open, tr("Open recent")).unwrap();
+        panel.frame(vec![Event::PointerMoved(recent.center())]);
+        panel.frame(vec![]);
+        let child = panel.frame(vec![]);
+        let first = panel.label(&child, "recent-0.log").unwrap();
+        assert!(panel.label(&child, tr("Clear list")).is_none());
+        let child_bottom = panel.scroll_down(first.center());
+        assert!(panel.label(&child_bottom, "recent-0.log").is_none());
+        assert!(panel.label(&child_bottom, tr("Clear list")).is_some());
+        assert_eq!(panel.label(&child_bottom, tr("Open recent")), Some(recent));
+
+        let bottom = panel.scroll_down(pos2(new.center().x, 100.0));
+        assert!(panel.label(&bottom, tr("New")).is_none());
+        let exit = panel.label(&bottom, tr("Exit")).unwrap().center();
+        let clicked = panel.click(exit);
+        assert!(clicked.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::Close)));
+        assert!(!panel.is_open());
+    }
 
     #[test]
     fn ids_are_unique_and_round_trip() {

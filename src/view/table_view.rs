@@ -25,6 +25,7 @@ use super::highlight::Lang;
 use super::text_view::{self, MenuPlace};
 use crate::app::document::Document;
 use crate::app::i18n::{tr, trf as tr_f};
+use crate::menus;
 
 const SCROLLBAR: f32 = 14.0;
 /// Columns size themselves to their content up to this many characters; drag the border in
@@ -1405,7 +1406,7 @@ pub(crate) fn column_menu(
     } else {
         tr("Export selected columns")
     };
-    ui.menu_button(label, |ui| {
+    menus::button(ui, label, |ui| {
         act(ui, true, "CSV…", TableAction::Export { cols: cols.clone() });
         for format in bigtext::table_export::Format::ALL {
             act(

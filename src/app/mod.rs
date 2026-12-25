@@ -216,7 +216,6 @@ pub enum Msg {
     Journaled {
         doc: u64,
         version: u64,
-        add_len: u64,
         ok: bool,
     },
     LinesRemoved(Box<lines_edit::LinesRemoved>),
@@ -1871,12 +1870,7 @@ impl BigTextApp {
                     lines,
                 } => self.on_preview(doc, version, seq, items, lines),
                 Msg::LowSpace(l) => self.on_low_space(*l),
-                Msg::Journaled {
-                    doc,
-                    version,
-                    add_len,
-                    ok,
-                } => self.on_journaled(doc, version, add_len, ok),
+                Msg::Journaled { doc, version, ok } => self.on_journaled(doc, version, ok),
                 Msg::LinesRemoved(l) => self.on_lines_removed(*l),
                 // The window came to the front in `logic` (see `to_front`).
                 Msg::OpenRequest(s) => self.apply_start(*s),
@@ -2048,7 +2042,7 @@ impl BigTextApp {
         let Some(i) = self.docs.iter().position(|d| d.id == id) else {
             return;
         };
-        if !force && self.docs[i].is_modified() {
+        if !force && self.docs[i].has_unsaved() {
             self.confirm = Some(Confirm {
                 title: i18n::tr("Unsaved changes").into(),
                 message: i18n::trf(
@@ -2725,7 +2719,7 @@ impl BigTextApp {
             return;
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.exit_confirmed {
-            let n = self.docs.iter().filter(|d| d.is_modified()).count();
+            let n = self.docs.iter().filter(|d| d.has_unsaved()).count();
             let case = self.case.dirty && self.case.case.is_some();
             if n > 0 || case {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

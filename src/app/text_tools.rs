@@ -11,6 +11,7 @@ use bigtext::textops::{self, Op};
 use super::document::EditKind;
 use super::i18n::{tr, trf};
 use super::{BigTextApp, Msg};
+use crate::menus;
 
 /// Text operations work in memory on at most this much text.
 pub const TEXT_OP_MAX: u64 = 64 * 1024 * 1024;
@@ -312,7 +313,7 @@ impl BigTextApp {
     pub(super) fn text_menu(&mut self, ui: &mut egui::Ui) {
         let editable = self.docs.get(self.active).is_some_and(|d| d.editable());
         ui.add_enabled_ui(editable, |ui| {
-            ui.menu_button(tr("Text"), |ui| {
+            menus::button(ui, tr("Text"), |ui| {
                 ui.weak(tr(
                     "On the selection, or the whole document; above 64 MB rewritten on disk",
                 ));
