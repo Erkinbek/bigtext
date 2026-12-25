@@ -277,7 +277,7 @@ fn sort_runs(
         }
         SortMode::Unique => {
             let r = external_sort(records, &line_cmp, run_bytes, cancel, &mut |l| {
-                if prev.as_deref() == Some(l) {
+                if prev.as_deref().is_some_and(|p| line_cmp(p, l).is_eq()) {
                     return Ok(());
                 }
                 prev = Some(l.to_vec());
@@ -301,7 +301,7 @@ fn sort_runs(
             let mut spill_counts: Option<(Spill, BufWriter<File>)> = None;
             let mut kept = 0usize;
             let r = external_sort(records, &line_cmp, run_bytes, cancel, &mut |l| {
-                if prev.as_deref() == Some(l) {
+                if prev.as_deref().is_some_and(|p| line_cmp(p, l).is_eq()) {
                     count += 1;
                     return Ok(());
                 }
@@ -451,6 +451,21 @@ mod tests {
                 .collect::<Vec<_>>(),
                 ["9 y", "10 x"]
             );
+            for (mode, expected) in [(SortMode::Unique, "A\n"), (SortMode::Count, "3\tA\n")] {
+                assert_eq!(
+                    sorted(
+                        "A\na\nA\n",
+                        SortSpec {
+                            ignore_case: true,
+                            mode,
+                            ..Default::default()
+                        },
+                        run
+                    ),
+                    expected,
+                    "run {run}"
+                );
+            }
             // Ignoring case keeps the original order of equal keys (stable).
             assert!(
                 sorted(
