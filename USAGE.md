@@ -45,7 +45,7 @@ bigtext-cli split (--size 100MB | --lines N) FILE [--out-dir DIR] [--csv] [--rep
                                                                 parts; a CSV between records
 bigtext-cli grep [-i] [-w] [-E] PATTERN FILES... | -r DIR      find in files (file:line:text)
 bigtext-cli head [-n N] FILE / tail [-n N] FILE                the first / last N lines
-bigtext-cli replace [-E] PATTERN REPLACEMENT FILE [--in-place [--bak]]   Replace All, streamed
+bigtext-cli replace [-E] PATTERN REPLACEMENT FILE [-o OUT | --in-place [--bak]]   Replace All, streamed
 bigtext-cli saved / filter --saved NAME [--settings FILE]     searches saved in the app
 bigtext-cli slice FILE --lines A-B | --bytes A-B | --from T --to T [--with-header]   a part, by binary search
 bigtext-cli diff A B [-w] [-i] [-t] [--mask RE] [-U N] [-q]    a unified diff
@@ -83,7 +83,12 @@ command's part.
 (`{file, line, offset, text}`, errors as `{"error": …}`).
 `filter`, `count` and `levels` take several files, `*.log` patterns (expanded on Windows too) and
 `-r DIR --names '*.log;*.gz'`, printing `file:` before each line (count: per file and a total),
-or `--out-dir DIR` for one output per input; compressed inputs are unpacked on the way.
+or `--out-dir DIR` for one output per input. Compressed inputs are unpacked on the way.
+If `app.filtered.log` already exists, the next output uses `app.filtered-2.log`, then
+`app.filtered-3.log` and so on. For `sqldump FILE split`, use an empty output directory.
+An existing part stops the split and BigText removes only the parts created by that run.
+For `replace`, choose either `-o OUT` or `--in-place`. Giving both is an error.
+
 `ask` uses the provider set up in the app (or `--provider ID --model M --url URL`, the key from
 the provider's environment variable such as `ANTHROPIC_API_KEY`, or the keychain; `--workspace ID`
 or `ANTHROPIC_WORKSPACE_ID` for an Anthropic organization key not scoped to a workspace): the model plans

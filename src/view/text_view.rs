@@ -1976,6 +1976,14 @@ fn handle_wheel(
     }
 }
 
+// The nearest cell boundary at a clipped edge can lie outside the viewport.
+// Keep the drag endpoint on the visible side, including at fractional scales.
+fn pointer_column(x: f32, scroll: f32, width: f32, cell: f32) -> u32 {
+    let first = (scroll / cell).ceil();
+    let last = ((scroll + width) / cell).floor().max(first);
+    ((scroll + x) / cell).round().clamp(first, last) as u32
+}
+
 /// The row under `pos` and the nearest cell boundary.
 fn hit_cell(
     doc: &Document,
@@ -1994,9 +2002,12 @@ fn hit_cell(
         let i = (ri as usize).min(rows.len() - 1);
         rows[i]
     };
-    let col = ((pos.x - text_rect.left() + doc.view.scroll_x) / m.cw)
-        .round()
-        .max(0.0) as u32;
+    let col = pointer_column(
+        pos.x - text_rect.left(),
+        doc.view.scroll_x,
+        text_rect.width(),
+        m.cw,
+    );
     Some((row, col))
 }
 
@@ -3179,6 +3190,17 @@ mod tests {
         // The crash: a side panel left the text area's left edge right of its right edge.
         assert_eq!(within(1300.0, 1207.7958, 1186.0), 1207.7958);
         assert_eq!(within(0.0, 1207.7958, 1186.0), 1207.7958);
+    }
+
+    #[test]
+    fn dragging_to_a_partial_cell_keeps_the_caret_in_view() {
+        assert_eq!(
+            super::pointer_column(1210.714, 261.29, 1210.714, 8.429),
+            174
+        );
+        assert_eq!(super::pointer_column(0.0, 2.0, 101.0, 8.0), 1);
+        assert_eq!(super::pointer_column(0.0, 0.0, 101.0, 8.0), 0);
+        assert_eq!(super::pointer_column(15.0, 0.0, 101.0, 8.0), 2);
     }
 
     #[test]

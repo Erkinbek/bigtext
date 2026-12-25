@@ -12,6 +12,14 @@ use crate::lines::LineReader;
 use crate::text::TextBuf;
 use crate::timestamp::{self, Stamp};
 
+/// The mean is absent when there were no numeric samples.
+pub(crate) fn mean(sum: f64, count: u64) -> Option<f64> {
+    if count == 0 {
+        return None;
+    }
+    Some(sum / count as f64)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     /// Bytes looked at so far.

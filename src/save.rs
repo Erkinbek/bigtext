@@ -878,6 +878,11 @@ fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(not(windows))]
 fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String> {
     if let Ok(meta) = fs::metadata(target) {
+        // Unix rename checks the directory, even when the file itself became
+        // read-only while the replacement was being written.
+        if meta.permissions().readonly() {
+            return Err(describe(&io::ErrorKind::PermissionDenied.into(), target));
+        }
         if let Ok(f) = File::open(temp) {
             take_access(&f, &meta);
         }
@@ -1643,5 +1648,23 @@ mod tests {
         finalize(&temp, &target, false).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"data");
         assert_eq!(fs::read(&path).unwrap(), b"data");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_target_made_read_only_during_a_save_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("original");
+        let temp = temp_path_for(&target);
+        fs::write(&target, b"old").unwrap();
+        let mut f = create_temp(&temp, &target).unwrap();
+        f.write_all(b"new").unwrap();
+        drop(f);
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(finalize(&temp, &target, true).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert!(!temp.exists());
+        assert!(!backup_path_for(&target).exists());
     }
 }

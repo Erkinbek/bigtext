@@ -65,6 +65,32 @@ pub fn bad_name(name: &str) -> Option<&'static str> {
     None
 }
 
+/// A case-only rename can find its own entry on a case-insensitive volume. Compare
+/// entries without following links: replacing a link also destroys data.
+fn same_entry(base: &Path, _target: &Path, dest: &std::fs::Metadata) -> bool {
+    let Ok(src) = base.symlink_metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (src.dev(), src.ino()) == (dest.dev(), dest.ino())
+    }
+    #[cfg(windows)]
+    {
+        let target = _target;
+        if src.is_symlink() || dest.is_symlink() {
+            return false;
+        }
+        if src.is_dir() {
+            return base
+                .canonicalize()
+                .is_ok_and(|p| target.canonicalize().ok() == Some(p));
+        }
+        bigtext::file::file_id(base).is_some_and(|id| bigtext::file::file_id(target) == Some(id))
+    }
+}
+
 /// "the Recycle Bin" or "the Trash", as this system calls it.
 pub fn trash_label() -> &'static str {
     if cfg!(windows) {
@@ -139,15 +165,18 @@ impl BigTextApp {
             base.clone()
         };
         let target = parent.join(&name);
-        // A rename that only changes the case of letters is fine on case-insensitive disks.
-        let same = kind == NameKind::Rename
-            && base
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name));
-        if target.exists() && !same {
-            return Err(tr("A file or folder with this name is already there.").into());
-        }
         let io = |e: std::io::Error| super::friendly_io(&e, &target);
+        match target.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+            Ok(dest)
+                if kind == NameKind::Rename
+                    && base
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name.as_str()))
+                    && same_entry(&base, &target, &dest) => {}
+            Ok(_) => return Err(tr("A file or folder with this name is already there.").into()),
+        }
         match kind {
             NameKind::NewFile => {
                 std::fs::OpenOptions::new()
@@ -362,6 +391,49 @@ mod tests {
         assert!(bad_name("a/b").is_some() && bad_name("..").is_some());
         assert_eq!(bad_name("notes.txt"), None);
         assert_eq!(bad_name("a:b").is_some(), cfg!(windows));
+    }
+
+    #[test]
+    fn case_only_rename_respects_the_filesystem() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("report.txt");
+        let target = dir.path().join("REPORT.txt");
+        std::fs::write(&source, "first").unwrap();
+        let same = target.exists();
+        if !same {
+            std::fs::write(&target, "second").unwrap();
+        }
+        let mut app = super::super::test_app();
+        app.ask_name(NameKind::Rename, source.clone());
+        app.file_ops.dialog.as_mut().unwrap().name = "REPORT.txt".into();
+        if same {
+            app.apply_name().unwrap();
+            let entry = dir.path().read_dir().unwrap().next().unwrap().unwrap();
+            assert_eq!(entry.file_name(), "REPORT.txt");
+            assert_eq!(std::fs::read_to_string(target).unwrap(), "first");
+        } else {
+            app.open_path(source.clone());
+            let id = app.docs[app.active].id;
+            assert!(app.apply_name().is_err());
+            assert!(app.doc_mut(id).is_some());
+            assert_eq!(std::fs::read_to_string(source).unwrap(), "first");
+            assert_eq!(std::fs::read_to_string(target).unwrap(), "second");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_preserves_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("report");
+        let target = dir.path().join("link");
+        std::fs::write(&source, "original").unwrap();
+        std::os::unix::fs::symlink("missing", &target).unwrap();
+        let mut app = super::super::test_app();
+        app.ask_name(NameKind::Rename, source.clone());
+        app.file_ops.dialog.as_mut().unwrap().name = "link".into();
+        assert!(app.apply_name().is_err());
+        assert!(source.exists() && target.is_symlink());
     }
 
     #[test]

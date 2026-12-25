@@ -1181,18 +1181,22 @@ fn split_into(
     let mut out = Vec::new();
     let mut used: HashMap<String, u32> = HashMap::new();
     let mut unique = |name: String| {
-        let n = used.entry(name.to_lowercase()).or_insert(0);
-        *n += 1;
-        if *n == 1 {
-            name
-        } else {
-            format!("{}-{n}.sql", name.trim_end_matches(".sql"))
+        let base = name.to_lowercase();
+        let mut candidate = name.clone();
+        while used.contains_key(&candidate.to_lowercase()) {
+            let n = used.get_mut(&base).unwrap();
+            *n += 1;
+            candidate = format!("{}-{n}.sql", name.strip_suffix(".sql").unwrap());
         }
+        // A later table's actual name may equal a suffix generated here.
+        used.insert(candidate.to_lowercase(), 1);
+        candidate
     };
     let mut write =
         |name: String, middle: Vec<Part>, out: &mut Vec<(PathBuf, u64)>| -> io::Result<bool> {
             let path = dir.join(name);
-            let f = std::fs::File::create(&path)?;
+            let f = std::fs::File::create_new(&path)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
             written.push(path.clone());
             let mut w = io::BufWriter::new(f);
             let Some(n) = write_file(
@@ -1587,6 +1591,33 @@ CREATE INDEX orders_note ON public.orders USING btree (note);
                 && after.trim_end().ends_with("\\unrestrict abc123"),
             "{after}"
         );
+    }
+
+    #[test]
+    fn split_preserves_existing_parts_and_rolls_back_new_ones() {
+        let (dir, b, d) = read("CREATE TABLE a (id INT);\nCREATE TABLE b (id INT);\n");
+        let a = dir.path().join("d.1-a.sql");
+        let old = dir.path().join("d.1-b.sql");
+        std::fs::write(&old, b"old").unwrap();
+        let err = split(&b, &d, dir.path(), "d", true, &CancelToken::new(), None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(old).unwrap(), b"old");
+        assert!(!a.exists());
+    }
+
+    #[test]
+    fn split_reserves_suffixed_table_names() {
+        let (dir, b, d) =
+            read("CREATE TABLE `a b` (x);\nCREATE TABLE `a_b` (x);\nCREATE TABLE `a_b-2` (x);\n");
+        let files = split(&b, &d, dir.path(), "d", false, &CancelToken::new(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(files.len(), 3);
+        for ((path, _), table) in files.iter().zip(&d.tables) {
+            assert!(std::fs::read_to_string(path)
+                .unwrap()
+                .contains(&format!("`{}`", table.name)));
+        }
     }
 
     #[test]

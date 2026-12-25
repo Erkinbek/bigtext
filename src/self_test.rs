@@ -4543,6 +4543,7 @@ impl SelfTest {
                             (bigtext::text::Buf::Orig, 0, m.len()),
                         ],
                         add_len: 4,
+                        alternate: false,
                         saved: None,
                     };
                     let _ = std::fs::write(dir.join("999999-7.add"), b"NEW ");

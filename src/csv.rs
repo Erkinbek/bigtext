@@ -968,7 +968,7 @@ pub struct ColumnStats {
 
 impl ColumnStats {
     pub fn mean(&self) -> Option<f64> {
-        (self.numeric > 0).then(|| self.sum / self.numeric as f64)
+        crate::stats::mean(self.sum, self.numeric)
     }
 }
 
@@ -1072,7 +1072,7 @@ pub struct Group {
 
 impl Group {
     pub fn mean(&self) -> Option<f64> {
-        (self.numeric > 0).then(|| self.sum / self.numeric as f64)
+        crate::stats::mean(self.sum, self.numeric)
     }
 }
 

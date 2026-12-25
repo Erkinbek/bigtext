@@ -274,6 +274,7 @@ pub static PT: &[(&str, &str)] = &[
     ("Saved as {enc} ({size}) in {secs}s.", "Salvo como {enc} ({size}) em {secs}s."),
     ("Saved as {enc} ({size}).", "Salvo como {enc} ({size})."),
     ("Cancelled. The file on disk was not modified.", "Cancelado. O arquivo no disco não foi modificado."),
+    ("The replacement contains characters that {enc} cannot encode.", "O texto de substituição contém caracteres que não podem ser codificados em {enc}."),
     ("Document is read-only", "O documento é somente leitura"),
     ("Counting matches", "Contando correspondências"),
     ("Document changed during replace; nothing replaced", "O documento mudou durante a substituição; nada foi substituído"),

@@ -64,6 +64,33 @@ pub fn join_to<W: Write>(
     progress: Option<&Progress>,
 ) -> io::Result<Option<JoinStats>> {
     let read_err = || io::Error::other("Could not read the document");
+    // Validate the header (or first data record) before emitting any part of the join.
+    for (side, buf, dialect, key) in [
+        ("left", left, ld, spec.left_key),
+        ("right", right, rd, spec.right_key),
+    ] {
+        let mut columns = 0;
+        match csv::for_each_record(buf, dialect, cancel, None, |r| {
+            if r.content.is_empty() {
+                return true;
+            }
+            columns = r.fields.len();
+            false
+        }) {
+            ScanEnd::Cancelled => return Ok(None),
+            ScanEnd::Failed => return Err(read_err()),
+            _ => {}
+        }
+        if key >= columns {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "no column {} in the {side} table ({columns} columns)",
+                    key.saturating_add(1)
+                ),
+            ));
+        }
+    }
     let mut stats = JoinStats::default();
     // Pass 1: the right table's other columns, rendered once, by key.
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
@@ -85,10 +112,10 @@ pub fn join_to<W: Write>(
         }
         stats.right_rows += 1;
         right_cols = right_cols.max(v.len());
-        let key = v
-            .get(spec.right_key)
-            .map(|k| k.trim().to_string())
-            .unwrap_or_default();
+        // A short row has no key. Only an explicit empty field matches an empty key.
+        let Some(key) = v.get(spec.right_key).map(|k| k.trim().to_string()) else {
+            return true;
+        };
         let suffix: String = v
             .iter()
             .enumerate()
@@ -135,8 +162,7 @@ pub fn join_to<W: Write>(
                 return writeln!(out, "{row}{names}");
             }
             stats.left_rows += 1;
-            let key = v.get(spec.left_key).map(|k| k.trim()).unwrap_or("");
-            match map.get(key) {
+            match v.get(spec.left_key).and_then(|k| map.get(k.trim())) {
                 Some(list) => {
                     stats.matched += 1;
                     for suffix in list {
@@ -247,6 +273,21 @@ mod tests {
         );
         assert_eq!(out.lines().count(), 6);
         assert_eq!(st.out_rows, 5);
+    }
+
+    #[test]
+    fn absent_fields_do_not_join_to_empty_keys() {
+        let (_a, left) = buf(b"name,id\nleft\nempty,\n", Codec::utf8());
+        let (_b, right) = buf(b"value,id\nright\nmatched,\n", Codec::utf8());
+        let spec = JoinSpec {
+            left_key: 1,
+            right_key: 1,
+            inner: false,
+            header: true,
+        };
+        let (out, stats) = join(&left, &right, Dialect::new(b','), Dialect::new(b','), spec);
+        assert_eq!(out, "name,id,value\nleft,\nempty,,matched\n");
+        assert_eq!(stats.matched, 1);
     }
 
     #[test]

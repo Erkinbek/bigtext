@@ -59,10 +59,10 @@ impl Template {
     }
 
     /// Replacement bytes (in the document's encoding) for the match `s..e`.
-    pub fn expand(&self, buf: &TextBuf, m: &Matcher, s: u64, e: u64) -> Vec<u8> {
+    pub fn expand(&self, buf: &TextBuf, m: &Matcher, s: u64, e: u64) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        Expander::new(self, m).expand_into(buf, s, e, &mut out);
-        out
+        Expander::new(self, m).expand_into(buf, s, e, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -104,21 +104,26 @@ impl<'a> Expander<'a> {
     }
 
     /// Appends the replacement for the match `s..e` to `out`.
-    pub fn expand_into(&mut self, buf: &TextBuf, s: u64, e: u64, out: &mut Vec<u8>) {
+    pub fn expand_into(
+        &mut self,
+        buf: &TextBuf,
+        s: u64,
+        e: u64,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
         if let Some(f) = &self.fixed {
             out.extend_from_slice(f);
-            return;
+            return Ok(());
         }
         let codec = self.m.codec();
-        let found = match self.caps.as_mut() {
-            Some(caps) => search::captures_into(buf, self.m, s, e, caps, &mut self.hay).is_some(),
-            None => false,
+        let Some(caps) = self.caps.as_mut() else {
+            return Err(io::Error::other("capture expansion requires a regex"));
         };
-        if !found {
-            out.extend_from_slice(&codec.encode(&self.tpl.text));
-            return;
+        if search::captures_into(buf, self.m, s, e, caps, &mut self.hay).is_none() {
+            return Err(io::Error::other(format!(
+                "could not read capture groups at byte {s}"
+            )));
         }
-        let caps = self.caps.as_ref().expect("captures");
         if codec.enc == crate::encoding::Encoding::Utf8 {
             caps.interpolate_bytes_into(&self.hay, self.tpl.text.as_bytes(), out);
         } else {
@@ -126,6 +131,7 @@ impl<'a> Expander<'a> {
             caps.interpolate_bytes_into(&self.hay, self.tpl.text.as_bytes(), &mut self.interp);
             out.extend_from_slice(&codec.encode(&String::from_utf8_lossy(&self.interp)));
         }
+        Ok(())
     }
 }
 
@@ -143,6 +149,7 @@ pub enum Collected {
     /// More than `threshold` matches: use the streaming path.
     TooMany,
     Cancelled,
+    Failed(io::Error),
 }
 
 /// Collects up to `threshold` replacements in `range`.
@@ -156,22 +163,24 @@ pub fn collect(
     progress: Option<&Progress>,
 ) -> Collected {
     let mut edits = Vec::new();
-    let mut too_many = false;
+    let mut stopped = Collected::TooMany;
     let mut exp = Expander::new(tpl, m);
     let end = search::search_forward(buf, m, range, cancel, progress, |s, e| {
         if edits.len() >= threshold {
-            too_many = true;
             return false;
         }
         let mut rep = Vec::new();
-        exp.expand_into(buf, s, e, &mut rep);
+        if let Err(err) = exp.expand_into(buf, s, e, &mut rep) {
+            stopped = Collected::Failed(err);
+            return false;
+        }
         edits.push((s..e, rep));
         true
     });
     match end {
         SearchEnd::Cancelled | SearchEnd::Unavailable => Collected::Cancelled,
-        _ if too_many => Collected::TooMany,
-        _ => Collected::Edits(edits),
+        SearchEnd::Stopped => stopped,
+        SearchEnd::Completed => Collected::Edits(edits),
     }
 }
 
@@ -191,7 +200,11 @@ pub fn preview(
             .read(s..e.min(s + 200))
             .map(|b| codec.decode_lossy(&b))
             .unwrap_or_default();
-        let after = codec.decode_lossy(&tpl.expand(buf, m, s, e));
+        let Ok(bytes) = tpl.expand(buf, m, s, e) else {
+            out.clear();
+            return false;
+        };
+        let after = codec.decode_lossy(&bytes);
         out.push((s, before, after));
         out.len() < n
     });
@@ -249,7 +262,7 @@ pub fn replace_all_to<W: Write>(
         let r = copy(pos, s, hay, base, out, &mut stats).and_then(|_| {
             let rep: &[u8] = if exp.fixed().is_none() {
                 rep.clear();
-                exp.expand_into(buf, s, e, &mut rep);
+                exp.expand_into(buf, s, e, &mut rep)?;
                 &rep
             } else {
                 exp.fixed().unwrap_or_default()
@@ -337,6 +350,45 @@ mod tests {
             replaced(&t, "^id,", true, &tpl, 0..t.len()),
             b"\xEF\xBB\xBFID,x\nb\n"
         );
+    }
+
+    #[test]
+    fn anchored_capture_ignores_the_bom() {
+        use crate::encoding::{Encoding, NlByte};
+        for (enc, bom) in [
+            (Encoding::Utf8, 3),
+            (Encoding::Utf16Le, 2),
+            (Encoding::Utf16Be, 2),
+        ] {
+            let codec = Codec::new(enc, NlByte::Lf, bom);
+            let (_f, t) = buf_in(&codec.encode("\u{feff}foo\nfoo\n"), codec);
+            let tpl = Template::new("[$1]", true);
+            assert_eq!(
+                replaced(&t, "^(foo)", true, &tpl, 0..t.len()),
+                codec.encode("\u{feff}[foo]\n[foo]\n"),
+                "{enc:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unavailable_captures_never_write_the_literal_template() {
+        let (_f, t) = buf_with(b"foo");
+        let tpl = Template::new("[$1]", true);
+        let m = Matcher::new(
+            &Query {
+                pattern: "(bar)".into(),
+                regex: true,
+                ..Default::default()
+            },
+            t.codec,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        assert!(Expander::new(&tpl, &m)
+            .expand_into(&t, 0, 3, &mut out)
+            .is_err());
+        assert!(out.is_empty());
     }
 
     /// In a selection that ends at the start of a line, that line is not part of it.
@@ -487,8 +539,8 @@ mod tests {
                 let mut n = 0;
                 search::search_forward(&t, &m, 0..t.len(), &CancelToken::new(), None, |s, e| {
                     let mut out = Vec::new();
-                    exp.expand_into(&t, s, e, &mut out);
-                    assert_eq!(out, tpl.expand(&t, &m, s, e), "{enc:?} {rep}");
+                    exp.expand_into(&t, s, e, &mut out).unwrap();
+                    assert_eq!(out, tpl.expand(&t, &m, s, e).unwrap(), "{enc:?} {rep}");
                     n += 1;
                     true
                 });

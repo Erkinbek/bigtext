@@ -43,7 +43,7 @@ pub struct FieldStat {
 
 impl FieldStat {
     pub fn mean(&self) -> Option<f64> {
-        (self.numbers > 0).then(|| self.sum / self.numbers as f64)
+        crate::stats::mean(self.sum, self.numbers)
     }
 
     /// The kinds seen: "string", "number | null"…

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -40,6 +40,8 @@ pub struct Journal {
     pub codec: Codec,
     pub pieces: Vec<(Buf, u64, u64)>,
     pub add_len: u64,
+    /// The published piece list references .add2 instead of .add.
+    pub alternate: bool,
     pub saved: Option<SystemTime>,
 }
 
@@ -59,10 +61,40 @@ fn add_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.add"))
 }
 
+// A full rewrite goes to the inactive file. Only the atomic rename of the piece
+// list changes which bytes a reader sees. The usual append keeps the v1 format.
+const PRIMARY: &str = "bigtext-journal 1";
+const ALTERNATE: &str = "bigtext-journal 2";
+
+fn slot_path(dir: &Path, id: &str, alternate: bool) -> PathBuf {
+    if alternate {
+        dir.join(format!("{id}.add2"))
+    } else {
+        add_path(dir, id)
+    }
+}
+
+fn active_slot(dir: &Path, id: &str) -> io::Result<Option<bool>> {
+    let mut file = match File::open(pieces_path(dir, id)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        r => r?,
+    };
+    let mut header = [0; PRIMARY.len()];
+    file.read_exact(&mut header)?;
+    if header == PRIMARY.as_bytes() {
+        Ok(Some(false))
+    } else if header == ALTERNATE.as_bytes() {
+        Ok(Some(true))
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
 /// Deletes a journal's files.
 pub fn remove(dir: &Path, id: &str) {
     let _ = fs::remove_file(pieces_path(dir, id));
     let _ = fs::remove_file(add_path(dir, id));
+    let _ = fs::remove_file(slot_path(dir, id, true));
 }
 
 fn mtime_of(t: Option<SystemTime>) -> Option<Duration> {
@@ -71,7 +103,12 @@ fn mtime_of(t: Option<SystemTime>) -> Option<Duration> {
 
 /// The text of a journal's `.pieces` file.
 pub fn format(j: &Journal) -> String {
-    let mut s = String::from("bigtext-journal 1\n");
+    format_slot(j, j.alternate)
+}
+
+fn format_slot(j: &Journal, alternate: bool) -> String {
+    let mut s = String::from(if alternate { ALTERNATE } else { PRIMARY });
+    s.push('\n');
     s.push_str(&format!("title={}\n", j.title));
     if let Some(p) = &j.path {
         s.push_str(&format!("path={}\n", p.display()));
@@ -99,9 +136,11 @@ pub fn format(j: &Journal) -> String {
 /// Reads a `.pieces` file back; `None` when it is not one.
 pub fn parse(id: &str, text: &str) -> Option<Journal> {
     let mut lines = text.lines();
-    if lines.next()? != "bigtext-journal 1" {
-        return None;
-    }
+    let alternate = match lines.next()? {
+        PRIMARY => false,
+        ALTERNATE => true,
+        _ => return None,
+    };
     let mut j = Journal {
         id: id.to_string(),
         title: String::new(),
@@ -111,6 +150,7 @@ pub fn parse(id: &str, text: &str) -> Option<Journal> {
         codec: Codec::utf8(),
         pieces: Vec::new(),
         add_len: 0,
+        alternate,
         saved: None,
     };
     for l in lines {
@@ -152,13 +192,18 @@ pub fn parse(id: &str, text: &str) -> Option<Journal> {
 }
 
 /// The edited text of a journal over `source` (an empty one for an untitled document).
-fn rebuild(dir: &Path, j: &Journal, source: Arc<Source>) -> Option<TextBuf> {
-    let mut add = fs::read(add_path(dir, &j.id)).ok()?;
+fn rebuild(
+    dir: &Path,
+    j: &Journal,
+    source: Arc<Source>,
+    index: Option<Arc<LineIndex>>,
+) -> Option<TextBuf> {
+    let mut add = fs::read(slot_path(dir, &j.id, j.alternate)).ok()?;
     if (add.len() as u64) < j.add_len {
         return None;
     }
     add.truncate(j.add_len as usize);
-    let index = LineIndex::new(source.len());
+    let index = index.unwrap_or_else(|| LineIndex::new(source.len()));
     TextBuf::with_pieces(source, index, j.codec, &j.pieces, add)
 }
 
@@ -174,22 +219,46 @@ fn write_journal(
 ) -> io::Result<()> {
     let temp = dir.join(format!("{}.pieces.tmp", j.id));
     let r = (|| {
-        let mut f = File::options()
-            .create(true)
-            .write(true)
-            .append(append)
-            .truncate(!append)
-            .open(add_path(dir, &j.id))?;
+        let current = active_slot(dir, &j.id)?;
+        let alternate = if append {
+            current.ok_or(io::ErrorKind::NotFound)?
+        } else {
+            current.is_some_and(|slot| !slot)
+        };
+        let path = slot_path(dir, &j.id, alternate);
+        let mut f = if append {
+            let committed = j
+                .add_len
+                .checked_sub(delta.len() as u64)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let mut f = File::options().write(true).open(path)?;
+            let len = f.metadata()?.len();
+            if len < committed {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            if len > committed {
+                // A failed attempt can leave a tail, never truncate the published prefix.
+                f.set_len(committed)?;
+            }
+            f.seek(SeekFrom::Start(committed))?;
+            f
+        } else {
+            File::create(path)?
+        };
         f.write_all(delta)?;
         f.sync_data()?;
         let mut f = File::create(&temp)?;
-        f.write_all(format(j).as_bytes())?;
+        f.write_all(format_slot(j, alternate).as_bytes())?;
         f.sync_all()?;
         drop(f);
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::other("journal dropped"));
         }
-        fs::rename(&temp, pieces_path(dir, &j.id))
+        fs::rename(&temp, pieces_path(dir, &j.id))?;
+        if !append && current.is_some() {
+            let _ = fs::remove_file(slot_path(dir, &j.id, !alternate));
+        }
+        Ok(())
     })();
     if r.is_err() {
         let _ = fs::remove_file(&temp);
@@ -200,7 +269,7 @@ fn write_journal(
 /// The text typed into a journal's document, piece after piece in document order, each on
 /// lines of its own: all that can be saved of edits whose file changed on disk since.
 fn typed_text(dir: &Path, j: &Journal) -> Option<Vec<u8>> {
-    let add = fs::read(add_path(dir, &j.id)).ok()?;
+    let add = fs::read(slot_path(dir, &j.id, j.alternate)).ok()?;
     let nl = j.codec.encode("\n");
     let mut out = Vec::new();
     for &(b, start, len) in &j.pieces {
@@ -334,7 +403,7 @@ pub struct Entry {
     writing: bool,
     /// Journaled at all (so there are files to delete).
     exists: bool,
-    /// A write failed part way: the next one writes both files whole.
+    /// Rebuild the layout in the inactive slot if an earlier write failed.
     rewrite: bool,
     /// The journal is no longer wanted but a write is still running: its files go when it ends.
     drop_pending: bool,
@@ -383,21 +452,20 @@ fn move_journal(from: &Path, to: &Path, id: &str) -> io::Result<()> {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let temp = to.join(format!("{id}.pieces.tmp"));
+    let alternate = active_slot(from, id)?.ok_or(io::ErrorKind::NotFound)?;
+    let dest = slot_path(to, id, alternate);
     let r = (|| {
-        if add_path(from, id).exists() {
-            copy_synced(&add_path(from, id), &add_path(to, id))?;
-        }
+        copy_synced(&slot_path(from, id, alternate), &dest)?;
         copy_synced(&pieces_path(from, id), &temp)?;
         fs::rename(&temp, &target)
     })();
     if let Err(e) = r {
         let _ = fs::remove_file(&temp);
-        let _ = fs::remove_file(add_path(to, id));
+        let _ = fs::remove_file(dest);
         return Err(e);
     }
     // The piece list first: typed bytes a crash leaves without one are no journal and go.
-    let _ = fs::remove_file(pieces_path(from, id));
-    let _ = fs::remove_file(add_path(from, id));
+    remove(from, id);
     Ok(())
 }
 
@@ -412,6 +480,8 @@ pub struct RecoveryState {
     pub offered: Vec<Journal>,
     /// The journal waiting for its document to open.
     pending: HashMap<u64, Journal>,
+    /// An export removes the files only on success. Offer failures again when its task ends.
+    exporting: HashMap<u64, Journal>,
     /// Restored journals (by the document they went into), deleted once that document's own
     /// journal is written or no longer needed: a crash right after a restore keeps them.
     superseded: HashMap<u64, String>,
@@ -523,6 +593,7 @@ impl BigTextApp {
             }
             let id = name
                 .strip_suffix(".add")
+                .or_else(|| name.strip_suffix(".add2"))
                 .or_else(|| name.strip_suffix(".pieces.tmp"));
             if let Some(id) = id {
                 let pid = id.split('-').next().unwrap_or("");
@@ -616,6 +687,16 @@ impl BigTextApp {
         let Some(dir) = self.recovery.dir.clone() else {
             return;
         };
+        let recovery = &mut self.recovery;
+        recovery.exporting.retain(|task, j| {
+            if self.tasks.iter().any(|t| t.id == *task) {
+                return true;
+            }
+            if pieces_path(&dir, &j.id).exists() {
+                recovery.offered.push(j.clone());
+            }
+            false
+        });
         let old = self.recovery.old_dir.clone();
         let now = Instant::now();
         let ids: Vec<u64> = self.docs.iter().map(|d| d.id).collect();
@@ -694,6 +775,7 @@ impl BigTextApp {
                 codec: d.buf.codec,
                 pieces: e.layout.pieces(&d.buf),
                 add_len: e.layout.len,
+                alternate: false,
                 saved: None,
             };
             let (doc, version, dir, tx, waker, cancel) = (
@@ -746,8 +828,8 @@ impl BigTextApp {
         }
         if ok {
             e.written = version;
-            e.exists = true;
             e.rewrite = false;
+            e.exists = true;
             e.waiting_since = None;
             // The journal is whole in the new folder: its copy in the old one can go.
             if let (true, Some(old)) = (std::mem::take(&mut e.in_old), old) {
@@ -758,12 +840,11 @@ impl BigTextApp {
                 remove(&dir, &old);
             }
         } else {
-            // The files may be half written (an append that went through and a rename that did
-            // not would leave typed bytes in twice): the next write, after the usual pause,
-            // writes both whole.
+            // The layout already includes the failed delta. Rebuild it on retry
+            // without truncating the bytes referenced by the published piece list.
+            e.rewrite = true;
             let now = Instant::now();
             e.exists = true;
-            e.rewrite = true;
             e.changed_at = Some(now);
             e.waiting_since = Some(now);
         }
@@ -801,22 +882,19 @@ impl BigTextApp {
             return;
         }
         let j = self.recovery.offered.remove(i);
-        match &j.path {
+        match j.path.as_ref().filter(|_| uses_file(&j)) {
             None => {
-                self.new_doc();
-                let Some(buf) = rebuild(&dir, &j, Arc::new(Source::empty())) else {
+                let Some(buf) = rebuild(&dir, &j, Arc::new(Source::empty()), None) else {
                     self.error =
                         Some(tr("The journal is damaged; nothing could be restored.").into());
+                    self.recovery.offered.insert(i, j);
                     return;
                 };
-                match self.docs.get_mut(self.active) {
-                    Some(d) => {
-                        d.restore_edits(buf);
-                        d.title = j.title.clone();
-                        self.recovery.superseded.insert(d.id, j.id.clone());
-                    }
-                    None => remove(&dir, &j.id),
-                }
+                self.new_doc();
+                let d = &mut self.docs[self.active];
+                d.restore_edits(buf);
+                d.title = j.title;
+                self.recovery.superseded.insert(d.id, j.id);
             }
             Some(p) => {
                 if !unchanged(&j) {
@@ -824,10 +902,11 @@ impl BigTextApp {
                     self.recovery.offered.insert(i, j);
                     return;
                 }
-                self.open_path(p.clone());
-                if let Some(d) = self.docs.get(self.active) {
-                    self.recovery.pending.insert(d.id, j);
-                }
+                let Some(id) = self.open_path_id(p.clone()) else {
+                    self.recovery.offered.insert(i, j);
+                    return;
+                };
+                self.recovery.pending.insert(id, j);
                 self.apply_pending_journal();
             }
         }
@@ -856,10 +935,26 @@ impl BigTextApp {
             };
             if d.is_modified() || d.buf.source.len() != j.len {
                 self.error = Some(tr("The document changed before the edits could be put back; nothing was restored.").into());
+                self.recovery.offered.push(j);
                 continue;
             }
-            match rebuild(&dir, &j, d.buf.source.clone()) {
+            let same_codec = j.codec == d.buf.codec;
+            let index = same_codec.then(|| d.buf.index.clone());
+            match rebuild(&dir, &j, d.buf.source.clone(), index) {
                 Some(buf) => {
+                    if !same_codec {
+                        d.index_cancel.cancel();
+                        d.index_cancel = jobs::CancelToken::new();
+                        if !buf.index.is_done() && !buf.source.is_remote() {
+                            bigtext::index::spawn_indexer(
+                                buf.source.clone(),
+                                buf.codec,
+                                buf.index.clone(),
+                                d.index_cancel.clone(),
+                                self.waker.clone(),
+                            );
+                        }
+                    }
                     d.restore_edits(buf);
                     d.banner = Some(Banner::Info(
                         tr("Unsaved edits from the last session were put back. Save to keep them.")
@@ -869,7 +964,8 @@ impl BigTextApp {
                 }
                 None => {
                     self.error =
-                        Some(tr("The journal is damaged; nothing could be restored.").into())
+                        Some(tr("The journal is damaged; nothing could be restored.").into());
+                    self.recovery.offered.push(j);
                 }
             }
         }
@@ -877,10 +973,7 @@ impl BigTextApp {
 
     /// Writes the journal's edited text to a file the user picks.
     fn save_journal_as(&mut self, i: usize) {
-        let Some(dir) = self.recovery.dir.clone() else {
-            return;
-        };
-        let Some(j) = self.recovery.offered.get(i).cloned() else {
+        let Some(j) = self.recovery.offered.get(i) else {
             return;
         };
         let name = j
@@ -896,7 +989,15 @@ impl BigTextApp {
         else {
             return;
         };
-        self.recovery.offered.remove(i);
+        self.export_journal(i, target);
+    }
+
+    fn export_journal(&mut self, i: usize, target: PathBuf) {
+        let Some(dir) = self.recovery.dir.clone() else {
+            return;
+        };
+        let j = self.recovery.offered.remove(i);
+        let pending = j.clone();
         self.spawn_task(
             tr("Saving the recovered text").into(),
             move |progress, cancel| {
@@ -928,14 +1029,14 @@ impl BigTextApp {
                     }
                     return out;
                 }
-                let source = match &j.path {
+                let source = match j.path.as_ref().filter(|_| uses_file(&j)) {
                     Some(p) => match Source::open(p, OpenMode::Auto) {
                         Ok(s) => Arc::new(s),
                         Err(e) => return TaskOutcome::Failed(super::friendly_io(&e, p)),
                     },
                     None => Arc::new(Source::empty()),
                 };
-                let Some(buf) = rebuild(&dir, &j, source) else {
+                let Some(buf) = rebuild(&dir, &j, source, None) else {
                     return TaskOutcome::Failed(
                         tr("The journal is damaged; nothing could be restored.").into(),
                     );
@@ -944,15 +1045,21 @@ impl BigTextApp {
                 progress.set_total(snap.len());
                 let out = tasks::write_via_temp(&target, |w| {
                     let mut stopped = false;
+                    let mut error = None;
                     snap.for_each_chunk(0..snap.len(), |base, b| {
-                        if cancel.is_cancelled() || w.write_all(b).is_err() {
+                        if cancel.is_cancelled() {
                             stopped = true;
+                            return false;
+                        }
+                        if let Err(e) = w.write_all(b) {
+                            error = Some(e);
                             return false;
                         }
                         progress.set_done(base + b.len() as u64);
                         true
                     })
                     .ok_or_else(|| io::Error::other("reading failed"))?;
+                    if let Some(e) = error { return Err(e); }
                     Ok((!stopped).then(|| {
                         trf(
                             "Saved the recovered text to {file}.",
@@ -966,6 +1073,7 @@ impl BigTextApp {
                 out
             },
         );
+        self.recovery.exporting.insert(self.next_task, pending);
     }
 
     pub(super) fn recovery_window(&mut self, ctx: &egui::Context) {
@@ -988,7 +1096,7 @@ impl BigTextApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    let ok = unchanged(j);
+                    let ok = !uses_file(j) || unchanged(j);
                     if ui.add_enabled(ok, egui::Button::new(tr("Restore"))).on_disabled_hover_text(tr("The file changed on disk since; Save text as… keeps the text you typed.")).clicked() {
                         restore = Some(i);
                     }
@@ -1032,6 +1140,7 @@ mod tests {
                 (Buf::Orig, 100, (1 << 40) - 100),
             ],
             add_len: 5,
+            alternate: false,
             saved: None,
         };
         assert_eq!(parse("12-3", &format(&j)), Some(j.clone()));
@@ -1055,20 +1164,21 @@ mod tests {
             codec: Codec::utf8(),
             pieces,
             add_len,
+            alternate: false,
             saved: None,
         }
     }
 
     fn text_of(dir: &Path, id: &str) -> Option<String> {
         let j = parse(id, &fs::read_to_string(pieces_path(dir, id)).ok()?)?;
-        let buf = rebuild(dir, &j, Arc::new(Source::empty()))?;
+        let buf = rebuild(dir, &j, Arc::new(Source::empty()), None)?;
         Some(String::from_utf8(buf.read(0..buf.len())?.to_vec()).unwrap())
     }
 
     /// A write that fails after appending its typed bytes must not leave them in twice: the
-    /// next write (the one after a failure writes both files whole) restores the right text.
+    /// next write appends again from the last confirmed length.
     #[test]
-    fn a_failed_journal_write_is_written_whole_next_time() {
+    fn retry_preserves_the_committed_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let no = AtomicBool::new(false);
@@ -1080,11 +1190,31 @@ mod tests {
         let j2 = untitled("1-2", vec![(Buf::Add, 0, 6)], 6);
         assert!(write_journal(d, &j2, true, b"def", &no).is_err());
         assert_eq!(fs::read(add_path(d, "1-2")).unwrap(), b"abcdef");
+        assert!(write_journal(d, &j2, true, b"XYZ", &no).is_err());
+        assert_eq!(text_of(d, "1-2").as_deref(), Some("abc"));
+        assert_eq!(fs::read(add_path(d, "1-2")).unwrap(), b"abcXYZ");
         fs::remove_dir(d.join("1-2.pieces.tmp")).unwrap();
         // Appending again, as before the fix, would give "abcdefdefgh".
         let j3 = untitled("1-2", vec![(Buf::Add, 0, 8)], 8);
-        write_journal(d, &j3, false, b"abcdefgh", &no).unwrap();
+        write_journal(d, &j3, true, b"defgh", &no).unwrap();
         assert_eq!(text_of(d, "1-2").as_deref(), Some("abcdefgh"));
+    }
+
+    #[test]
+    fn full_rewrite_only_switches_bytes_when_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let no = AtomicBool::new(false);
+        let j = untitled("1-2", vec![(Buf::Add, 0, 3)], 3);
+        write_journal(d, &j, false, b"old", &no).unwrap();
+        assert!(write_journal(d, &j, false, b"new", &AtomicBool::new(true)).is_err());
+        assert_eq!(text_of(d, "1-2").as_deref(), Some("old"));
+        write_journal(d, &j, false, b"new", &no).unwrap();
+        let j2 = untitled("1-2", vec![(Buf::Add, 0, 4)], 4);
+        write_journal(d, &j2, true, b"!", &no).unwrap();
+        let moved = tempfile::tempdir().unwrap();
+        move_journal(d, moved.path(), "1-2").unwrap();
+        assert_eq!(text_of(moved.path(), "1-2").as_deref(), Some("new!"));
     }
 
     #[test]
@@ -1095,6 +1225,80 @@ mod tests {
         assert!(write_journal(d, &j, false, b"hi", &AtomicBool::new(true)).is_err());
         assert!(!pieces_path(d, "1-3").exists());
         assert!(!d.join("1-3.pieces.tmp").exists());
+    }
+
+    #[test]
+    fn restored_document_has_a_working_index_for_its_codec() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        fs::write(&path, "x\n".repeat(1 << 20)).unwrap();
+        for codec in [Codec::utf8(), Codec::new(Encoding::Utf8, NlByte::Cr, 0)] {
+            let mut app = crate::app::test_app();
+            app.recovery.dir = Some(dir.path().to_owned());
+            let source = Arc::new(Source::open(&path, OpenMode::Auto).unwrap());
+            let index = bigtext::index::build_blocking(&source, Codec::utf8());
+            let len = source.len();
+            let d = &mut app.docs[0];
+            d.path = Some(path.clone());
+            d.buf = TextBuf::new(source, index.clone(), Codec::utf8());
+            d.tick();
+            let j = Journal {
+                path: Some(path.clone()),
+                len,
+                codec,
+                ..untitled("9000-1", vec![(Buf::Orig, 0, len), (Buf::Add, 0, 1)], 1)
+            };
+            fs::write(add_path(dir.path(), &j.id), b"!").unwrap();
+            app.recovery.offered.push(j);
+            app.restore_journal(0);
+            let d = &mut app.docs[0];
+            assert!(d.is_modified());
+            assert_eq!(Arc::ptr_eq(&index, &d.buf.index), codec == Codec::utf8());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !d.buf.index.is_done() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.tick();
+            let lines = if codec.nl == NlByte::Lf { 1 << 20 } else { 0 };
+            assert_eq!(d.buf.line_of(len + 1), (lines, true));
+        }
+    }
+
+    #[test]
+    fn complete_replacement_can_be_restored_and_exported_without_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::test_app();
+        app.recovery.dir = Some(dir.path().to_owned());
+        let j = Journal {
+            path: Some(dir.path().join("gone.txt")),
+            len: 20,
+            ..untitled("9000-2", vec![(Buf::Add, 0, 3)], 3)
+        };
+        write_journal(dir.path(), &j, false, b"new", &AtomicBool::new(false)).unwrap();
+        app.recovery.offered.push(j.clone());
+        app.restore_journal(0);
+        let d = &app.docs[app.active];
+        assert!(d.path.is_none() && d.is_modified());
+        assert_eq!(&*d.buf.read(0..3).unwrap(), b"new");
+
+        let mut app = crate::app::test_app();
+        app.recovery.dir = Some(dir.path().to_owned());
+        app.recovery.offered.push(j);
+        let target = dir.path().join("export.txt");
+        for path in [dir.path().join("missing/export.txt"), target.clone()] {
+            assert_eq!(offered(&app), ["9000-2"]);
+            app.export_journal(0, path);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !app.tasks.is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                app.poll_messages();
+            }
+            app.journal_tick();
+        }
+        assert_eq!(fs::read(target).unwrap(), b"new");
+        assert!(app.recovery.offered.is_empty());
     }
 
     #[test]
@@ -1233,7 +1437,7 @@ mod tests {
                 let j = parse(&id, &fs::read_to_string(pieces_path(&dir, &id)).unwrap()).unwrap();
                 assert!(unchanged(&j));
                 let source = Arc::new(Source::open(&path, OpenMode::Auto).unwrap());
-                let mut buf = rebuild(&dir, &j, source).unwrap();
+                let mut buf = rebuild(&dir, &j, source, None).unwrap();
                 buf.blocking = true;
                 let d = &app.docs[i].buf;
                 let text = buf.read(0..buf.len()).unwrap().into_owned();
@@ -1243,7 +1447,9 @@ mod tests {
                 if utf16 {
                     assert!(buf.pieces().all(|p| p.start % 2 == 0));
                 }
-                fs::metadata(add_path(&dir, &id)).unwrap().len()
+                fs::metadata(slot_path(&dir, &id, j.alternate))
+                    .unwrap()
+                    .len()
             };
             let word = enc("typed");
             let n = word.len() as u64;

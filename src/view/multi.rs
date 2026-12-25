@@ -434,9 +434,26 @@ pub fn handle_event(ctx: &Context, doc: &mut Document, ev: &Event, wrap: Option<
                 Key::Escape => {
                     doc.view.extra.clear();
                 }
-                // Everything else works on the main cursor only.
+                // Only clear for single-cursor commands handled by text_view::handle_key.
+                // A printable key press precedes the Text event that edits every cursor.
                 _ => {
-                    doc.view.extra.clear();
+                    if matches!(
+                        key,
+                        Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::PageUp
+                            | Key::PageDown
+                            | Key::Home
+                            | Key::End
+                            | Key::Backspace
+                            | Key::Delete
+                    ) || cmd
+                        && (matches!(key, Key::A | Key::Z | Key::Y) || shift && *key == Key::K)
+                    {
+                        doc.view.extra.clear();
+                    }
                     return false;
                 }
             }
@@ -579,6 +596,34 @@ mod tests {
         set_all(&mut d, &[(0, 2), (3, 5), (6, 8)], 1);
         assert_eq!((d.view.anchor, d.view.caret), (3, 5));
         assert_eq!(carets(&d), vec![(0, 2), (3, 5), (6, 8)]);
+    }
+
+    #[test]
+    fn text_after_a_key_press_reaches_every_cursor() {
+        let (_dir, mut d) = doc("a\nb");
+        add_cursor(&mut d, 2, 2);
+        let ctx = Context::default();
+        for ev in [
+            Event::Key {
+                key: Key::X,
+                physical_key: Some(Key::X),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            Event::Text("x".into()),
+        ] {
+            crate::view::text_view::handle_event(
+                &ctx,
+                &mut d,
+                ev,
+                None,
+                crate::view::highlight::Lang::Plain,
+                &mut Vec::new(),
+            );
+        }
+        assert_eq!(text(&d), "xa\nxb");
+        assert_eq!(carets(&d), [(1, 1), (4, 4)]);
     }
 
     #[test]

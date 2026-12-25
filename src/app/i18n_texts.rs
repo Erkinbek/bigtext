@@ -285,6 +285,7 @@ pub static TEXTS: &[[&str; 3]] = &[
     ["Saved as {enc} ({size}) in {secs}s.", "Сохранено в {enc} ({size}) за {secs} с.", "{enc} da saqlandi ({size}), {secs} s."],
     ["Saved as {enc} ({size}).", "Сохранено в {enc} ({size}).", "{enc} da saqlandi ({size})."],
     ["Cancelled. The file on disk was not modified.", "Отменено. Файл на диске не изменён.", "Bekor qilindi. Diskdagi fayl o'zgarmadi."],
+    ["The replacement contains characters that {enc} cannot encode.", "Символы в тексте замены нельзя представить в кодировке {enc}.", "Almashtirish matnida {enc} kodlay olmaydigan belgilar bor."],
     ["Document is read-only", "Документ только для чтения", "Hujjat faqat o'qish uchun"],
     ["Counting matches", "Подсчёт совпадений", "Mosliklar sanalmoqda"],
     ["Document changed during replace; nothing replaced", "Документ изменился во время замены; ничего не заменено", "Almashtirish paytida hujjat o'zgardi; hech narsa almashtirilmadi"],

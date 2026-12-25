@@ -224,8 +224,10 @@ pub struct Document {
     pub match_count: Option<super::match_count::MatchCount>,
     /// The match Find next / previous selected last.
     pub last_found: Option<(u64, u64)>,
+    /// Document version and query used by Find next / previous.
+    pub last_find_query: Option<(u64, bigtext::search::Query)>,
     pub save_job: Option<super::ops::SaveJob>,
-    pub close_after_save: bool,
+    pub reload_version: u64,
     pub reload_prefix: Option<Vec<u64>>,
     /// A reload is on its way (follow switching to chunked reads, a rotation).
     pub reloading: bool,
@@ -481,8 +483,9 @@ impl Document {
             find_job: None,
             match_count: None,
             last_found: None,
+            last_find_query: None,
             save_job: None,
-            close_after_save: false,
+            reload_version: 0,
             reload_prefix: None,
             reloading: false,
             reload_to_end: false,
@@ -548,6 +551,7 @@ impl Document {
     /// Puts back unsaved edits from a recovery journal: the document is modified, with no undo.
     pub fn restore_edits(&mut self, buf: TextBuf) {
         self.buf = buf;
+        self.last_indexed = 0;
         self.undo.clear();
         self.redo.clear();
         self.version += 1;

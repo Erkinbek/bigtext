@@ -3,9 +3,7 @@
 //! opened again later. And Edit → Copy file:line, a `path:line` reference that
 //! `bigtext path:line` opens at that line.
 
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bigtext::file;
 use bigtext::loglevel::Levels;
@@ -47,7 +45,7 @@ pub fn sessions_dir() -> Option<PathBuf> {
 }
 
 /// A file name for a session name (letters, digits, spaces, `-`, `_` and `.` kept).
-fn file_for(name: &str) -> Option<PathBuf> {
+fn safe_name(name: &str) -> String {
     let safe: String = name
         .trim()
         .chars()
@@ -59,10 +57,31 @@ fn file_for(name: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    let safe = safe.trim_matches(['.', ' ']).to_string();
-    (!safe.is_empty())
-        .then(|| sessions_dir().map(|d| d.join(format!("{safe}.session"))))
-        .flatten()
+    safe.trim_matches(['.', ' ']).to_string()
+}
+
+/// Only accept the exact name shown in the menu. Never silently map a different
+/// name to a session that can then be overwritten or deleted.
+fn file_for(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || safe_name(name) != name {
+        return None;
+    }
+    Some(sessions_dir()?.join(format!("{name}.session")))
+}
+
+/// On a case-insensitive disk an existing path may have a different name in the menu.
+fn check_session_name(path: &Path) -> Result<(), String> {
+    let io = |e| super::friendly_io(&e, path);
+    if path.try_exists().map_err(io)? {
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        for entry in dir.read_dir().map_err(io)? {
+            if entry.map_err(io)?.path() == path {
+                return Ok(());
+            }
+        }
+        return Err(tr("A file or folder with this name is already there.").into());
+    }
+    Ok(())
 }
 
 /// Saved sessions by name, newest first.
@@ -247,7 +266,19 @@ impl BigTextApp {
 
     /// Saves the current session under `name` (replacing one of that name).
     pub(crate) fn save_session(&mut self, name: &str) -> Result<PathBuf, String> {
-        let path = file_for(name).ok_or_else(|| tr("Type a name for the session.").to_string())?;
+        let Some(path) = file_for(name) else {
+            self.sessions.name = safe_name(name);
+            return Err(if self.sessions.name.is_empty() {
+                tr("Type a name for the session.").into()
+            } else {
+                format!(
+                    "{} {}",
+                    tr("This name cannot be used for a file."),
+                    self.sessions.name
+                )
+            });
+        };
+        check_session_name(&path)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
@@ -556,15 +587,27 @@ mod tests {
     }
 
     #[test]
-    fn names_become_safe_file_names() {
-        let Some(p) = file_for("Incident: 2026/10/28") else {
-            return;
-        };
-        assert_eq!(
-            p.file_name().unwrap().to_string_lossy(),
-            "Incident_ 2026_10_28.session"
-        );
+    fn only_the_same_session_name_can_replace_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Log.session");
+        let alias = dir.path().join("log.session");
+        std::fs::write(&path, "original").unwrap();
+        assert!(check_session_name(&path).is_ok());
+        assert_eq!(check_session_name(&alias).is_err(), alias.exists());
+    }
+
+    #[test]
+    fn session_names_are_never_silently_substituted() {
+        let mut app = super::super::test_app();
+        for name in ["лог/1", "лог:1", ".лог_1", "лог_1 ", "лог_1."] {
+            assert!(file_for(name).is_none());
+            assert!(app.save_session(name).is_err());
+            assert_eq!(app.sessions.name, "лог_1");
+        }
         assert!(file_for(" .. ").is_none());
-        assert!(in_sessions_dir(&p));
+        if let Some(p) = file_for("лог_1") {
+            assert_eq!(p.file_name().unwrap(), "лог_1.session");
+            assert!(in_sessions_dir(&p));
+        }
     }
 }

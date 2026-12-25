@@ -3,6 +3,22 @@
 All notable changes to BigText. Each release on
 [GitHub](https://github.com/Erkinbek/bigtext/releases) has the full notes and the downloads.
 
+## Unreleased
+
+### Fixed
+
+- Protect existing files during case-only renames, remote opens, batch filtering and SQL splits.
+  Saving rechecks the destination after writing the temporary file. Reloading keeps edits made
+  while the file was being read.
+- Keep the last complete recovery journal if a rewrite fails. Restore fully replaced text even
+  when the original is gone, and rebuild the line index for restored files.
+- Keep searches and replacements in their selected range. Fix repeated navigation, multi-cursor
+  typing, regular expression captures at a byte order mark and byte patterns on UTF-16 text.
+- Start a fresh assistant conversation after settings change. Apply complete lines in the file's
+  encoding and wait for Replace All to finish before reporting success.
+- Stream grep output and report write failures. Fix CLI argument handling, missing join keys,
+  byte ranges past the end of a file and case-insensitive duplicate removal in sorted output.
+
 ## 0.27.2 — 2026-12-24
 
 ### Fixed

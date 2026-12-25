@@ -86,7 +86,7 @@ impl Cell {
         match agg {
             Agg::Count => Some(self.rows as f64),
             Agg::Sum => (self.numeric > 0).then_some(self.sum),
-            Agg::Mean => (self.numeric > 0).then(|| self.sum / self.numeric as f64),
+            Agg::Mean => crate::stats::mean(self.sum, self.numeric),
             Agg::Min => self.min,
             Agg::Max => self.max,
         }
@@ -292,6 +292,17 @@ mod tests {
     use crate::encoding::Codec;
     use crate::file::{OpenMode, Source};
     use std::sync::Arc;
+
+    #[test]
+    fn mean_counts_only_numeric_cells() {
+        let mut cell = Cell::default();
+        cell.add(None);
+        assert_eq!(cell.get(Agg::Mean), None);
+        cell.add(Some(0.0));
+        assert_eq!(cell.get(Agg::Mean), Some(0.0));
+        cell.add(Some(5.0));
+        assert_eq!(cell.get(Agg::Mean), Some(2.5));
+    }
 
     fn csv_of(data: &[u8], spec: PivotSpec) -> String {
         let mut f = tempfile::NamedTempFile::new().unwrap();

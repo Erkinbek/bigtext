@@ -162,13 +162,14 @@ impl BigTextApp {
 
     /// Find All's results for the current pattern when they are complete and current: every
     /// match of the document, in order.
-    fn complete_results(&self) -> Option<Arc<Mutex<super::search_panel::ResultsData>>> {
+    pub(super) fn complete_results(&self) -> Option<Arc<Mutex<super::search_panel::ResultsData>>> {
         let d = self.docs.get(self.active)?;
         let r = d.results.as_ref()?;
         let g = r.data.lock().unwrap();
         (g.done
             && !g.capped
             && g.end == Some(SearchEnd::Completed)
+            && g.error.is_none()
             && r.query == self.search.query
             && r.version == d.version
             && r.range == (0..d.buf.len()))

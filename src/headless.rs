@@ -543,19 +543,7 @@ fn with_output(
             let temp = crate::save::temp_path_for(&path);
             let file = crate::save::create_temp(&temp, &path)
                 .map_err(|e| Fail(crate::save::describe(&e, &path)))?;
-            let r = (|| {
-                // -o out.gz (.zst, .xz, .bz2) is compressed on the way.
-                let mut w = crate::decompress::Packer::new(
-                    io::BufWriter::with_capacity(8 << 20, &file),
-                    crate::decompress::target_kind(&path),
-                )?;
-                f(&mut w)?;
-                let mut w = w.finish()?;
-                w.flush()?;
-                drop(w);
-                file.sync_all()?;
-                Ok(())
-            })();
+            let r = write_packed(&file, &path, f);
             drop(file);
             match r {
                 Ok(()) => crate::save::finalize(&temp, &path, false).map_err(Fail),
@@ -571,6 +559,73 @@ fn with_output(
             w.flush()?;
             Ok(())
         }
+    }
+}
+
+/// Compress according to the final name and flush before publishing the file.
+fn write_packed(
+    file: &std::fs::File,
+    path: &Path,
+    f: impl FnOnce(&mut dyn WriteSeek) -> Res<()>,
+) -> Res<()> {
+    let mut w = crate::decompress::Packer::new(
+        io::BufWriter::with_capacity(8 << 20, file),
+        crate::decompress::target_kind(path),
+    )?;
+    f(&mut w)?;
+    w.finish()?.flush()?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Only explicit -o may replace a file. Claim generated names exclusively, including
+/// when an input, another process or a dangling symlink already occupies a candidate.
+fn with_filter_output(
+    a: &Args,
+    input: &str,
+    out: &mut dyn Write,
+    f: impl FnOnce(&mut dyn WriteSeek) -> Res<()>,
+) -> Res<()> {
+    let Some(dir) = a.opt(&["--out-dir"]) else {
+        return with_output(a.opt(&["-o", "--output"]), out, f);
+    };
+    let p = Path::new(input);
+    let inner = match crate::decompress::detect(p) {
+        Some(_) => crate::decompress::inner_name(p),
+        None => p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let q = Path::new(&inner);
+    let stem = q.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = q
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut n = 1u64;
+    loop {
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        let path = Path::new(dir).join(format!("{stem}.filtered{suffix}{ext}"));
+        let file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                n += 1;
+                continue;
+            }
+            Err(e) => return fail(format!("{}: {e}", display_path(&path))),
+        };
+        let result = write_packed(&file, &path, f);
+        drop(file);
+        if result.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        return result;
     }
 }
 
@@ -596,16 +651,22 @@ fn write_kept(
     m: &Matcher,
     spec: FilterSpec,
     terms: &[filter::Term],
-    numbers: bool,
-    target: Option<&str>,
+    a: &Args,
+    batch: bool,
     out: &mut dyn Write,
 ) -> Res<u64> {
     let cancel = CancelToken::new();
     let mut kept = 0;
     let json = json();
-    let numbers = numbers || json;
-    with_output(target, out, |w| {
-        let to_file = target.is_some() && !json;
+    let numbers = a.flag(&["-n", "--line-numbers"]) || json;
+    let target = a.opt(&["-o", "--output", "--out-dir"]).is_some();
+    let source = if batch && !target && !json {
+        format!("{}:", display_path(Path::new(file)))
+    } else {
+        String::new()
+    };
+    with_filter_output(a, file, out, |w| {
+        let to_file = target && !json;
         if to_file && !numbers {
             kept = filter::write_lines_to(buf, m, spec, terms, &mut &mut *w, &cancel, None)?
                 .map(|n| n.lines)
@@ -631,7 +692,7 @@ fn write_kept(
                         w.write_all(&codec.encode("--"))?;
                         w.write_all(&filter::line_break_before(buf, pe))?;
                     } else {
-                        writeln!(w, "--")?;
+                        writeln!(w, "{source}--")?;
                     }
                 }
                 prev = Some(le);
@@ -668,7 +729,7 @@ fn write_kept(
                     w.write_all(&bytes)
                 } else {
                     let text = codec.decode_lossy(&bytes);
-                    writeln!(w, "{prefix}{}", text.trim_end_matches(['\n', '\r']))
+                    writeln!(w, "{source}{prefix}{}", text.trim_end_matches(['\n', '\r']))
                 }
             })();
             if let Err(e) = r {
@@ -743,34 +804,7 @@ fn time_range(a: &Args, buf: &TextBuf) -> Res<Option<(u64, u64)>> {
     }
 }
 
-fn cmd_filter(args: &[String], out: &mut dyn Write, count_only: bool) -> Res<i32> {
-    let flags = [
-        &[
-            "-v",
-            "--invert",
-            "-i",
-            "--ignore-case",
-            "-w",
-            "--word",
-            "-E",
-            "--regex",
-            "--any",
-        ][..],
-        &CONTEXT_FLAGS,
-    ]
-    .concat();
-    let a = Args::parse(
-        args,
-        &flags,
-        &[
-            &["-o", "--output", "-e", "--pattern", "--not"][..],
-            &CONTEXT_OPTS,
-        ]
-        .concat(),
-    )?;
-    if count_only && a.opt(&["-o", "--output"]).is_some() {
-        return fail("count prints a number and writes no file; redirect it instead (> FILE)");
-    }
+fn cmd_filter(a: &Args, out: &mut dyn Write, count_only: bool, batch: bool) -> Res<u64> {
     let mut pats: Vec<String> = a
         .all(&["-e", "--pattern"])
         .into_iter()
@@ -805,18 +839,18 @@ fn cmd_filter(args: &[String], out: &mut dyn Write, count_only: bool) -> Res<i32
         Query {
             pattern: alt.join("|"),
             regex: true,
-            ..query(&a, "")
+            ..query(a, "")
         }
     } else {
-        query(&a, &pats[0])
+        query(a, &pats[0])
     };
     let m = Matcher::new(&driver, buf.codec).map_err(Fail)?;
     let mut owned: Vec<(Matcher, bool)> = Vec::new();
     for p in if any { &[][..] } else { &pats[1..] } {
-        owned.push((Matcher::new(&query(&a, p), buf.codec).map_err(Fail)?, false));
+        owned.push((Matcher::new(&query(a, p), buf.codec).map_err(Fail)?, false));
     }
     for p in a.all(&["--not"]) {
-        owned.push((Matcher::new(&query(&a, p), buf.codec).map_err(Fail)?, true));
+        owned.push((Matcher::new(&query(a, p), buf.codec).map_err(Fail)?, true));
     }
     let terms: Vec<filter::Term> = owned
         .iter()
@@ -825,8 +859,8 @@ fn cmd_filter(args: &[String], out: &mut dyn Write, count_only: bool) -> Res<i32
             negated: *negated,
         })
         .collect();
-    let mut spec = spec_from(&a, a.flag(&["-v", "--invert"]))?;
-    spec.range = time_range(&a, &buf)?;
+    let mut spec = spec_from(a, a.flag(&["-v", "--invert"]))?;
+    spec.range = time_range(a, &buf)?;
     let n = if count_only {
         let mut n = 0u64;
         filter::filter_lines_with(
@@ -845,33 +879,14 @@ fn cmd_filter(args: &[String], out: &mut dyn Write, count_only: bool) -> Res<i32
                 true
             },
         );
-        if json() {
-            writeln!(out, "{}", serde_json::json!({"file": file, "count": n}))?;
-        } else {
-            writeln!(out, "{n}")?;
-        }
         n
     } else {
-        write_kept(
-            &buf,
-            file,
-            &m,
-            spec,
-            &terms,
-            a.flag(&["-n", "--line-numbers"]),
-            a.opt(&["-o", "--output"]),
-            out,
-        )?
+        write_kept(&buf, file, &m, spec, &terms, a, batch, out)?
     };
-    Ok(if n > 0 { 0 } else { 1 })
+    Ok(n)
 }
 
-fn cmd_levels(args: &[String], out: &mut dyn Write) -> Res<i32> {
-    let a = Args::parse(
-        args,
-        &CONTEXT_FLAGS,
-        &[&["-o", "--output"][..], &CONTEXT_OPTS].concat(),
-    )?;
+fn cmd_levels(a: &Args, out: &mut dyn Write, batch: bool) -> Res<u64> {
     let [names, file] = &a.rest[..] else {
         return fail("needs LEVELS and FILE");
     };
@@ -891,20 +906,10 @@ fn cmd_levels(args: &[String], out: &mut dyn Write) -> Res<i32> {
     let (buf, _) = open(Path::new(file))?;
     let m = Matcher::new(&q, buf.codec).map_err(Fail)?;
     let spec = FilterSpec {
-        range: time_range(&a, &buf)?,
-        ..spec_from(&a, false)?
+        range: time_range(a, &buf)?,
+        ..spec_from(a, false)?
     };
-    let n = write_kept(
-        &buf,
-        file,
-        &m,
-        spec,
-        &[],
-        a.flag(&["-n", "--line-numbers"]),
-        a.opt(&["-o", "--output"]),
-        out,
-    )?;
-    Ok(if n > 0 { 0 } else { 1 })
+    write_kept(&buf, file, &m, spec, &[], a, batch, out)
 }
 
 /// "100MB", "1.5G", "500k" or a number of bytes.
@@ -2064,7 +2069,11 @@ fn cmd_ask(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res<i32
 
 /// `--saved NAME [--settings FILE]` replaced by the saved search's pattern and switches.
 fn with_saved(rest: &[String]) -> Res<Vec<String>> {
-    let Some(i) = rest.iter().position(|a| a == "--saved") else {
+    let Some(i) = rest
+        .iter()
+        .take_while(|a| *a != "--")
+        .position(|a| a == "--saved")
+    else {
         return Ok(rest.to_vec());
     };
     let name = rest
@@ -2077,6 +2086,10 @@ fn with_saved(rest: &[String]) -> Res<Vec<String>> {
     while let Some((k, x)) = it.next() {
         if k == i || k == i + 1 {
             continue;
+        }
+        if x == "--" {
+            others.extend_from_slice(&rest[k..]);
+            break;
         }
         if x == "--settings" {
             settings = it.next().map(|(_, v)| v.clone());
@@ -2163,6 +2176,9 @@ fn cmd_replace(args: &[String], out: &mut dyn Write) -> Res<i32> {
     let [pattern, replacement, file] = &a.rest[..] else {
         return fail("needs PATTERN, REPLACEMENT and FILE");
     };
+    if a.flag(&["--in-place"]) && a.opt(&["-o", "--output"]).is_some() {
+        return fail("give either -o OUT or --in-place");
+    }
     let path = Path::new(file);
     if a.flag(&["--in-place"]) && crate::decompress::detect(path).is_some() {
         return fail("--in-place does not work on a compressed file; give -o OUT");
@@ -2355,9 +2371,13 @@ fn cmd_slice(args: &[String], out: &mut dyn Write) -> Res<i32> {
             // Out to whole lines.
             let (x, y) = pair(v, "--bytes")?;
             let (x, y) = (x.min(buf.len()), y.min(buf.len()));
-            let s = crate::filter::line_start_at(&buf, x).unwrap_or(x);
-            let e = crate::filter::line_end_at(&buf, y.saturating_sub(1).max(x)).unwrap_or(y);
-            s..e.max(s)
+            if x == buf.len() {
+                0..0
+            } else {
+                let s = crate::filter::line_start_at(&buf, x).unwrap_or(x);
+                let e = crate::filter::line_end_at(&buf, y.saturating_sub(1).max(x)).unwrap_or(y);
+                s..e.max(s)
+            }
         }
         (None, None, from, to) if from.is_some() || to.is_some() => {
             let parse =
@@ -3754,13 +3774,21 @@ fn expand_inputs(
     Ok(out)
 }
 
-/// `filter`, `count`, `levels` and `grep` over several files (or a folder): each file's
-/// output with its name in front (`file:12:line` for grep, `file: N` and a total for count),
-/// or one output per file in `--out-dir`. The exit code is 2 if a file failed, else 0 if any
-/// matched, else 1. `None` when it is a plain single-file run.
-fn run_batch(cmd: &str, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
-    let filter_flags = [
-        &[
+/// Parse once so expanded files and patterns after -- stay positional. Stream each
+/// file directly to its destination, accumulating only counts and exit status.
+fn run_batch(cmd: &str, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Res<i32> {
+    let mut flags = CONTEXT_FLAGS.to_vec();
+    let mut opts = CONTEXT_OPTS.to_vec();
+    opts.extend([
+        "-o",
+        "--output",
+        "-r",
+        "--recursive",
+        "--names",
+        "--out-dir",
+    ]);
+    if cmd != "levels" {
+        flags.extend([
             "-v",
             "--invert",
             "-i",
@@ -3770,177 +3798,97 @@ fn run_batch(cmd: &str, rest: &[String], out: &mut dyn Write, err: &mut dyn Writ
             "-E",
             "--regex",
             "--any",
-        ][..],
-        &CONTEXT_FLAGS,
-    ]
-    .concat();
-    let (flags, opts): (Vec<&str>, Vec<&str>) = match cmd {
-        "filter" | "count" | "grep" => (
-            filter_flags,
-            [
-                &["-o", "--output", "-e", "--pattern", "--not"][..],
-                &CONTEXT_OPTS,
-            ]
-            .concat(),
-        ),
-        "levels" => (
-            CONTEXT_FLAGS.to_vec(),
-            [&["-o", "--output"][..], &CONTEXT_OPTS].concat(),
-        ),
-        _ => return None,
-    };
-    const BATCH: [&str; 4] = ["-r", "--recursive", "--names", "--out-dir"];
-    // Split the arguments into the command's own and the positionals.
-    let (mut own, mut positionals) = (Vec::new(), Vec::new());
-    let (mut dir, mut names, mut out_dir) = (None, None, None);
-    let mut it = rest.iter();
-    while let Some(x) = it.next() {
-        if x == "--" {
-            positionals.extend(it.cloned());
-            break;
-        }
-        if BATCH.contains(&x.as_str()) {
-            let v = it.next().cloned();
-            match x.as_str() {
-                "--names" => names = v,
-                "--out-dir" => out_dir = v,
-                _ => dir = v,
-            }
-        } else if flags.contains(&x.as_str()) {
-            own.push(x.clone());
-        } else if opts.contains(&x.as_str()) {
-            own.push(x.clone());
-            own.extend(it.next().cloned());
-        } else if x.starts_with('-') && x.len() > 1 && x.parse::<f64>().is_err() {
-            // An unknown option: the command's own parser reports it, once.
-            return None;
-        } else {
-            positionals.push(x.clone());
-        }
+        ]);
+        opts.extend(["-e", "--pattern", "--not"]);
     }
-    // A pattern (or levels) first, unless the patterns come with -e and the first is a file.
-    let with_e = own.iter().any(|o| o == "-e" || o == "--pattern");
-    let lead = if cmd != "levels"
-        && with_e
-        && positionals.first().is_some_and(|p| Path::new(p).exists())
+    let mut a = Args::parse(rest, &flags, &opts)?;
+    if cmd == "grep" {
+        a.flags.push("-n".into());
+    }
+    let dir = a.opt(&["-r", "--recursive"]);
+    let out_dir = a.opt(&["--out-dir"]);
+    let target = a.opt(&["-o", "--output"]);
+    if cmd == "count" && (target.is_some() || out_dir.is_some()) {
+        return fail("count prints a number and writes no file; redirect it instead (> FILE)");
+    }
+    if target.is_some() && out_dir.is_some() {
+        return fail("give either -o OUT or --out-dir DIR");
+    }
+    // With -e the first positional can still be an additional pattern.
+    let with_e = a.opt(&["-e", "--pattern"]).is_some();
+    let lead = if with_e
+        && a.rest
+            .first()
+            .is_none_or(|p| Path::new(p).exists() || (a.rest.len() == 1 && dir.is_none()))
     {
         0
     } else {
         1
     };
-    if positionals.len() < lead {
-        return None;
-    }
-    let files = match expand_inputs(&positionals[lead..], dir.as_deref(), names.as_deref()) {
-        Ok(f) => f,
-        Err(Fail(e)) => {
-            let _ = writeln!(err, "bigtext {cmd}: {e}");
-            return Some(2);
-        }
-    };
-    if cmd != "grep"
-        && files.len() <= 1
-        && dir.is_none()
-        && out_dir.is_none()
-        && files.len() + lead == positionals.len()
-    {
-        return None;
-    }
-    let single = if cmd == "grep" { "filter" } else { cmd };
-    let json = JSON.with(|j| j.get());
-    if files.len() > 1 && own.iter().any(|o| o == "-o" || o == "--output") {
-        let _ = writeln!(err, "bigtext {cmd}: -o writes one file; with several input files use --out-dir DIR (a NAME.filtered.EXT per file)");
-        return Some(2);
-    }
-    if let Some(d) = &out_dir {
-        if let Err(e) = std::fs::create_dir_all(d) {
-            let _ = writeln!(err, "bigtext {cmd}: {d}: {e}");
-            return Some(2);
-        }
-    }
-    let mut used_names = std::collections::HashSet::new();
-    let (mut matched, mut failed, mut total) = (false, false, 0u64);
-    for f in &files {
-        let mut a: Vec<String> = vec![single.to_string()];
-        a.extend(own.iter().cloned());
-        if json {
-            a.push("--json".into());
-        }
-        if cmd == "grep" && !own.iter().any(|o| o == "-n" || o == "--line-numbers") {
-            a.push("-n".into());
-        }
-        a.extend(positionals[..lead].iter().cloned());
-        a.push(f.clone());
-        if let Some(d) = &out_dir {
-            let p = Path::new(f);
-            let inner = match crate::decompress::detect(p) {
-                Some(_) => crate::decompress::inner_name(p),
-                None => p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            };
-            let q = Path::new(&inner);
-            let stem = q
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let ext = q.extension().map(|e| format!(".{}", e.to_string_lossy()));
-            let ext = ext.unwrap_or_default();
-            // Two inputs of the same name (from two folders, or x.log and x.log.gz) get
-            // NAME.filtered.EXT and NAME.filtered-2.EXT instead of one overwriting the other.
-            let mut name = format!("{stem}.filtered{ext}");
-            let mut k = 2;
-            while !used_names.insert(name.to_lowercase()) {
-                name = format!("{stem}.filtered-{k}{ext}");
-                k += 1;
-            }
-            a.push("-o".into());
-            a.push(Path::new(d).join(name).to_string_lossy().into_owned());
-        }
-        let mut buf = Vec::new();
-        let mut ebuf = Vec::new();
-        let code = run_command(&a, &mut buf, &mut ebuf);
-        let _ = err.write_all(&ebuf);
-        match code {
-            0 => matched = true,
-            1 => {}
-            _ => failed = true,
-        }
-        let name = display_path(Path::new(f));
-        if json {
-            // The records name their file already.
-            if cmd == "count" {
-                let n = serde_json::from_slice::<serde_json::Value>(&buf)
-                    .ok()
-                    .and_then(|v| v["count"].as_u64())
-                    .unwrap_or(0);
-                total += n;
-            }
-            let _ = out.write_all(&buf);
-        } else if cmd == "count" {
-            let n: u64 = String::from_utf8_lossy(&buf).trim().parse().unwrap_or(0);
-            total += n;
-            let _ = writeln!(out, "{name}: {n}");
+    if a.rest.len() < lead || (a.rest.len() == lead && dir.is_none()) {
+        return fail(if cmd == "levels" {
+            "needs LEVELS and FILE"
         } else {
-            for line in buf.split_inclusive(|&b| b == b'\n') {
-                let _ = out.write_all(format!("{name}:").as_bytes());
-                let _ = out.write_all(line);
+            "needs PATTERN (or -e PATTERN) and FILE"
+        });
+    }
+    let inputs = &a.rest[lead..];
+    let files = expand_inputs(inputs, dir, a.opt(&["--names"]))?;
+    let batch =
+        cmd == "grep" || dir.is_some() || out_dir.is_some() || files.len() > 1 || files != inputs;
+    if files.len() > 1 && target.is_some() {
+        return fail("-o writes one file; with several input files use --out-dir DIR (a NAME.filtered.EXT per file)");
+    }
+    if let Some(d) = out_dir {
+        // A missing second input must not be created by the first output.
+        for file in &files {
+            std::fs::metadata(file).map_err(|e| Fail(format!("{file}: {e}")))?;
+        }
+        std::fs::create_dir_all(d).map_err(|e| Fail(format!("{d}: {e}")))?;
+    }
+    a.rest.truncate(lead);
+    let (mut failed, mut total) = (false, 0u64);
+    for file in files {
+        a.rest.push(file);
+        let result = if cmd == "levels" {
+            cmd_levels(&a, out, batch)
+        } else {
+            cmd_filter(&a, out, cmd == "count", batch)
+        };
+        let file = a.rest.pop().unwrap();
+        let n = match result {
+            Ok(n) => n,
+            Err(Fail(e)) if batch => {
+                if json() {
+                    writeln!(out, "{}", serde_json::json!({"error": e}))?;
+                } else {
+                    writeln!(err, "bigtext {cmd}: {e}")?;
+                }
+                failed = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        total += n;
+        if cmd == "count" {
+            if json() {
+                writeln!(out, "{}", serde_json::json!({"file": file, "count": n}))?;
+            } else if batch {
+                writeln!(out, "{}: {n}", display_path(Path::new(&file)))?;
+            } else {
+                writeln!(out, "{n}")?;
             }
         }
     }
-    if cmd == "count" && json {
-        let _ = writeln!(out, "{}", serde_json::json!({ "total": total }));
-    } else if cmd == "count" {
-        let _ = writeln!(out, "total: {total}");
+    if cmd == "count" && batch {
+        if json() {
+            writeln!(out, "{}", serde_json::json!({ "total": total }))?;
+        } else {
+            writeln!(out, "total: {total}")?;
+        }
     }
-    Some(if failed {
-        2
-    } else if matched {
-        0
-    } else {
-        1
-    })
+    out.flush()?;
+    Ok(if failed { 2 } else { i32::from(total == 0) })
 }
 
 fn run_command(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -3948,19 +3896,25 @@ fn run_command(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         let _ = write!(err, "{USAGE}");
         return 2;
     };
-    // --json anywhere: records; errors as {"error": …}. Only for the commands that write
+    // --json before the end of options: records; errors as {"error": …}. Only for the commands that write
     // records; for the others (format and validate have a --json option of their own) it is
     // passed on, and a command without it says so.
+    let end = args
+        .iter()
+        .skip(1)
+        .position(|a| a == "--")
+        .map_or(args.len(), |i| i + 1);
     let json = matches!(
         cmd.as_str(),
         "filter" | "grep" | "count" | "levels" | "stats" | "replace" | "saved" | "csv"
-    ) && args.iter().any(|a| a == "--json");
+    ) && args[..end].iter().any(|a| a == "--json");
     JSON.with(|j| j.set(json));
-    let mut rest: Vec<String> = args[1..]
+    let mut rest: Vec<String> = args[1..end]
         .iter()
         .filter(|a| !json || *a != "--json")
         .cloned()
         .collect();
+    rest.extend_from_slice(&args[end..]);
     if matches!(cmd.as_str(), "filter" | "count" | "grep") {
         match with_saved(&rest) {
             Ok(r) => rest = r,
@@ -3975,13 +3929,8 @@ fn run_command(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         }
     }
     let rest = &rest[..];
-    if let Some(code) = run_batch(&cmd, rest, out, err) {
-        return code;
-    }
     let r = match cmd.as_str() {
-        "filter" | "grep" => cmd_filter(rest, out, false),
-        "count" => cmd_filter(rest, out, true),
-        "levels" => cmd_levels(rest, out),
+        "filter" | "grep" | "count" | "levels" => run_batch(&cmd, rest, out, err),
         "split" => cmd_split(rest, out),
         "redact" => cmd_redact(rest, out),
         "stats" => cmd_stats(rest, out),
@@ -4154,6 +4103,85 @@ mod tests {
         let f = file(&d, "a.log", b"b\na\n");
         assert_eq!(run_args(&["sort", &f]).1, "a\nb\n");
         assert_eq!(run_args(&["--sort", &f]).1, "a\nb\n");
+    }
+
+    #[test]
+    fn batch_expands_one_file_and_respects_pattern_arguments() {
+        let d = tempfile::tempdir().unwrap();
+        let log = file(&d, "a.log", b"err\n-debug\n--json\n--saved\n");
+        let dir = d.path().to_string_lossy();
+        let glob = d.path().join("*.log");
+        for args in [
+            vec!["count", "err", glob.to_str().unwrap()],
+            vec!["count", "-e", "err", glob.to_str().unwrap()],
+            vec!["count", "-e", "err", "-r", &dir, "--names", "*.log"],
+        ] {
+            let (code, out, err) = run_args(&args);
+            assert_eq!(code, 0, "{err}");
+            assert!(out.ends_with("a.log: 1\ntotal: 1\n"), "{out}");
+        }
+        for (i, pattern) in ["-debug", "--json", "--saved"].into_iter().enumerate() {
+            let (code, out, err) = run_args(&["grep", "--", pattern, &log]);
+            assert_eq!(code, 0, "{err}");
+            assert_eq!(
+                out,
+                format!("{}:{}:{pattern}\n", display_path(Path::new(&log)), i + 2)
+            );
+        }
+    }
+
+    #[test]
+    fn batch_reports_broken_output() {
+        let d = tempfile::tempdir().unwrap();
+        let log = file(&d, "a.log", b"ERROR err\n");
+        for cmd in ["grep", "filter", "levels", "count"] {
+            let pattern = if cmd == "levels" { "ERROR" } else { "err" };
+            let args = [
+                cmd.to_string(),
+                pattern.to_string(),
+                log.clone(),
+                log.clone(),
+            ];
+            let mut err = Vec::new();
+            assert_eq!(run(&args, &mut &mut [][..], &mut err), 2, "{cmd}");
+            assert!(!err.is_empty());
+        }
+    }
+
+    #[test]
+    fn conflicting_replace_destinations_leave_both_intact() {
+        let d = tempfile::tempdir().unwrap();
+        let source = file(&d, "a.txt", b"abc\ndef");
+        let dest = file(&d, "b.txt", b"keep");
+        for flag in ["-o", "--output"] {
+            assert_eq!(
+                run_args(&["replace", "abc", "xyz", &source, flag, &dest, "--in-place"]).0,
+                2
+            );
+            assert_eq!(std::fs::read(&source).unwrap(), b"abc\ndef");
+            assert_eq!(std::fs::read(&dest).unwrap(), b"keep");
+        }
+    }
+
+    #[test]
+    fn batch_outputs_preserve_inputs_and_unrelated_files() {
+        let d = tempfile::tempdir().unwrap();
+        let log = file(&d, "a.log", b"err one\n");
+        let other = file(&d, "a.filtered.log", b"err two\n");
+        let old = file(&d, "a.filtered-2.log", b"keep");
+        let dir = d.path().to_string_lossy();
+        let (code, _, err) = run_args(&["filter", "err", &log, &other, "--out-dir", &dir]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::fs::read(other).unwrap(), b"err two\n");
+        assert_eq!(std::fs::read(old).unwrap(), b"keep");
+        assert_eq!(
+            std::fs::read(d.path().join("a.filtered-3.log")).unwrap(),
+            b"err one\n"
+        );
+        assert_eq!(
+            std::fs::read(d.path().join("a.filtered.filtered.log")).unwrap(),
+            b"err two\n"
+        );
     }
 
     #[test]
@@ -4439,6 +4467,21 @@ mod tests {
             .1,
             "order,user,name\n1,u1,Ann\n"
         );
+        for (lc, rc) in [("3", "3"), ("1", "3"), ("3", "1")] {
+            let (code, out, err) = run_args(&[
+                "join",
+                &o,
+                &u,
+                "--left-on",
+                lc,
+                "--right-on",
+                rc,
+                "--header",
+                "--inner",
+            ]);
+            assert_eq!((code, out.as_str()), (2, ""), "{err}");
+            assert!(err.contains("column 3"), "{err}");
+        }
         assert_eq!(run_args(&["join", &o, &u, "--on", "nope"]).0, 2);
     }
 
@@ -4908,6 +4951,14 @@ mod tests {
             lines(&run_args(&["slice", &f, "--lines", "3-4"]).1),
             ["2024-05-01 10:00:02 line 2", "2024-05-01 10:00:03 line 3"]
         );
+        let short = file(&d, "short.txt", b"abc\ndef");
+        for range in ["7-8", "20-22"] {
+            assert_eq!(
+                run_args(&["slice", &short, "--bytes", range]),
+                (1, String::new(), String::new())
+            );
+        }
+        assert_eq!(run_args(&["slice", &short, "--bytes", "6-22"]).1, "def");
         // Bytes widen to whole lines.
         assert_eq!(
             run_args(&["slice", &f, "--bytes", "5-40"])
@@ -5447,6 +5498,11 @@ mod tests {
         assert_eq!(
             run_args(&["filter", "-E", "--any", "-e", "^WARN", "-e", "disk$", &log]).1,
             "WARN timeout user=1\nERROR disk\n"
+        );
+        // A positional regex alongside -e is still a pattern, even with a wildcard.
+        assert_eq!(
+            run_args(&["count", "-E", "ER.*", "-e", "timeout", &log]).1,
+            "2\n"
         );
         assert_eq!(run_args(&["filter", &log]).0, 2);
     }

@@ -136,12 +136,15 @@ keyboard shortcuts.
   document (its piece list and the bytes typed — a few KB for a thousand edits to a 50 GB file)
   are written next to the settings; after a crash or a power cut the next start offers
   Restore / Save text as… / Discard, once the file on disk is checked to be unchanged
-  (File → Save options → Keep a recovery journal of unsaved edits; the journal holds typed text in plain form).
+  (File → Save options → Keep a recovery journal of unsaved edits). The journal stores typed
+  text in plain form. A failed rewrite leaves the previous complete journal available. If all
+  text was replaced, BigText can restore it in a separate tab even if the original is gone.
 - **Crash-safe save**: stream to a temp file in the same folder → fsync → atomic replace
   (`ReplaceFileW` on Windows, keeps attributes/ACLs). Any failure leaves the original intact;
   "file in use" / permission errors produce clear messages. Save As, optional `.bak` backup
   (File → Save options → Keep backup), unsaved-changes prompts. Closing the window during a save waits for a
-  clean cancel or for the atomic swap to finish.
+  clean cancel or for the atomic swap to finish. BigText checks the destination again just
+  before replacing it and stops if the file changed during the save.
 - **Status bar**: line and column of the caret, byte offset, the number of lines (exact once
   indexing has finished, `~` before), and for a selection its lines, characters (up to 4 MB)
   and bytes, the time it spans in a log (Δt) and the width of a block selection.

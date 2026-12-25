@@ -274,6 +274,7 @@ pub static TR: &[(&str, &str)] = &[
     ("Saved as {enc} ({size}) in {secs}s.", "{secs} sn'de {enc} olarak kaydedildi ({size})."),
     ("Saved as {enc} ({size}).", "{enc} olarak kaydedildi ({size})."),
     ("Cancelled. The file on disk was not modified.", "İptal edildi. Diskteki dosya değiştirilmedi."),
+    ("The replacement contains characters that {enc} cannot encode.", "Yeni metinde {enc} ile kodlanamayan karakterler var."),
     ("Document is read-only", "Belge salt okunur"),
     ("Counting matches", "Eşleşmeler sayılıyor"),
     ("Document changed during replace; nothing replaced", "Değiştirme sırasında belge değişti; hiçbir şey değiştirilmedi"),
