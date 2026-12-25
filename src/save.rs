@@ -277,6 +277,9 @@ pub fn create_temp(temp: &Path, target: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        if original.as_ref().is_some_and(fs::Permissions::readonly) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if original.is_some() {
             // The owner only, until the original's bits are set below.
             options.mode(0o600);
@@ -762,6 +765,11 @@ fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(not(windows))]
 fn finalize_impl(temp: &Path, target: &Path, backup: bool) -> Result<(), String> {
     if let Ok(meta) = fs::metadata(target) {
+        // Unix rename checks the directory, even when the file itself became
+        // read-only while the replacement was being written.
+        if meta.permissions().readonly() {
+            return Err(describe(&io::ErrorKind::PermissionDenied.into(), target));
+        }
         let _ = fs::set_permissions(temp, meta.permissions());
         if backup {
             let bak = backup_path_for(target);
@@ -1349,5 +1357,26 @@ mod tests {
         finalize(&temp, &target, false).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"data");
         assert_eq!(fs::read(&path).unwrap(), b"data");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_targets_survive_temp_creation_and_finalization() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("original");
+        let temp = temp_path_for(&target);
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(
+            create_temp(&temp, &target).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(!temp.exists());
+        fs::write(&temp, b"new").unwrap();
+        assert!(finalize(&temp, &target, true).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert!(!temp.exists());
+        assert!(!backup_path_for(&target).exists());
     }
 }
