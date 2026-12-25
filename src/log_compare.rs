@@ -83,18 +83,14 @@ pub struct Web {
 }
 
 impl Web {
-    fn rate(&self, n: u64) -> Option<f64> {
-        (self.requests > 0).then(|| n as f64 * 100.0 / self.requests as f64)
-    }
-
     /// 4xx responses, per cent of the requests.
     pub fn client_rate(&self) -> Option<f64> {
-        self.rate(self.client_errors)
+        share(self.client_errors, self.requests)
     }
 
     /// 5xx responses, per cent of the requests.
     pub fn server_rate(&self) -> Option<f64> {
-        self.rate(self.server_errors)
+        share(self.server_errors, self.requests)
     }
 
     pub fn quantile(&self, q: f64) -> Option<f64> {
@@ -167,7 +163,10 @@ pub struct Comparison {
 
 /// `n` per cent of `of` (`None` when `of` is 0).
 pub fn share(n: u64, of: u64) -> Option<f64> {
-    (of > 0).then(|| n as f64 * 100.0 / of as f64)
+    if of == 0 {
+        return None;
+    }
+    Some(n as f64 * 100.0 / of as f64)
 }
 
 impl Comparison {
@@ -820,6 +819,13 @@ mod tests {
             time_span(&buf, t("11:00"), t("10:00"), &cancel),
             Ok((mid, buf.len()))
         );
+    }
+
+    #[test]
+    fn percentages_distinguish_no_requests_from_no_errors() {
+        assert_eq!(share(0, 0), None);
+        assert_eq!(share(0, 8), Some(0.0));
+        assert_eq!(share(1, 8), Some(12.5));
     }
 
     #[test]

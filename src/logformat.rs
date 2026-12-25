@@ -1489,7 +1489,7 @@ pub struct UrlStat {
 
 impl UrlStat {
     pub fn mean(&self) -> Option<f64> {
-        (self.timed > 0).then(|| self.secs_sum / self.timed as f64)
+        crate::stats::mean(self.secs_sum, self.timed)
     }
 }
 
