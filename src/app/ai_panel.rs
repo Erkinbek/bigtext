@@ -1764,6 +1764,8 @@ mod tests {
         let mut d = crate::app::document::Document::loading(42, path);
         d.install(src, det, None, bigtext::jobs::noop_waker());
         assert!(d.editable());
+        // Exercise the same preview before the background index is available.
+        d.buf.index = bigtext::index::LineIndex::new(d.buf.len());
         let mut app = crate::app::test_app();
         let output = tools::run(
             &mut tools::Run {

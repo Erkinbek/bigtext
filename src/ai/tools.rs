@@ -2196,11 +2196,26 @@ pub fn run(r: &mut Run, call: &Call) -> Result<Output, String> {
         Call::ReplaceLines { start, end, text } => {
             // Reading a sample may clip a long line. An edit needs exact boundaries.
             const LIMIT: u64 = 1 << 20;
-            let Some((off, true)) = buf.line_start(start.saturating_sub(1)) else {
-                return Err(format!("cannot locate line {start} exactly"));
+            if *start == 0 || end < start {
+                return Err(format!("invalid line range {start}..{end}"));
+            }
+            let off = match buf.line_start(start - 1) {
+                Some((off, true)) => off,
+                _ => {
+                    // Indexing may not have reached even the first few lines yet.
+                    // Locate a nearby line exactly, but never edit at an estimate.
+                    let head = buf
+                        .read(0..buf.len().min(LIMIT))
+                        .ok_or("could not read the file")?;
+                    let i = buf
+                        .codec
+                        .nth_nl(&head, 0, start - 1)
+                        .ok_or_else(|| format!("cannot locate line {start} exactly"))?;
+                    (i + buf.codec.unit()) as u64
+                }
             };
             let a = off.max(buf.codec.bom_len as u64);
-            if a >= buf.len() || end < start || *start == 0 {
+            if a >= buf.len() {
                 return Err(format!("the file has no line {start}"));
             }
             let bytes = buf
